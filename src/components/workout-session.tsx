@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, Dumbbell, Flame, Info, List, X } from 'lucide-react';
 import catalogData from '@/lib/exercise-catalog.json';
 import { Draft, Session, SetLog, volume, warmupsFor } from '@/lib/training';
@@ -64,10 +65,10 @@ export default function WorkoutSession({ draft: savedDraft, sessions, initialVie
     if (completedSets < totalSets) { setReviewFinish(true); setView('all'); }
     else onFinish();
   }
-  return <section role="dialog" aria-modal="true" aria-labelledby="logger-title" className="modal workout-session">
+  return <motion.section initial={{ y: 36, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ type: "spring", stiffness: 330, damping: 32 }} role="dialog" aria-modal="true" aria-labelledby="logger-title" className="modal workout-session">
     <header className="session-heading"><div><div className="eyebrow">{draft.rotation ? `WEEK ${draft.rotation}` : 'SAVED SESSION'} · UPPER / LOWER × PPL</div><h2 id="logger-title">{draft.name} {draft.name === 'Upper' || draft.name === 'Lower' ? 'body' : 'day'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close and save draft"><X size={20} /></button></header>
     <div className="session-view-switch" aria-label="Exercise view"><button aria-pressed={view === 'single'} onClick={() => { setView('single'); setReviewFinish(false); }}><Dumbbell size={16} />One at a time</button><button aria-pressed={view === 'all'} onClick={() => setView('all')}><List size={17} />All exercises <span>{draft.exercises.length}</span></button></div>
-    <div className="session-scroll" ref={contentRef}>
+    <motion.div key={`${active}-${view}`} className="session-scroll" ref={contentRef} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.22 }}>
       {view === 'all' ? <div className="all-exercises">
         <div className="session-overview"><h3>Your complete session</h3><p>{warmups.length} warm-ups · {draft.exercises.length} exercises · {totalSets} working sets</p></div>
         <div className="list-section-title"><Flame size={16} /><span>01 / WARM UP</span><small>{warmupsDone}/{warmups.length} done</small></div>
@@ -86,7 +87,7 @@ export default function WorkoutSession({ draft: savedDraft, sessions, initialVie
           {detailTab === 'guide' ? <div className="technique-guide"><h4>Move with intention.</h4>{warmup && <p className="warmup-tip">{warmup.note}</p>}<ol>{guide?.instructions.map((instruction, i) => <li key={i}>{instruction}</li>) ?? <li>No guide is available for this saved exercise.</li>}</ol><p className="technique-note">Use a load you can control through a comfortable range. The weights in the photos are demonstration props, not your target load.</p><a href={`https://github.com/yuhonas/free-exercise-db/blob/main/exercises/${guide?.id ?? ''}.json`} target="_blank" rel="noreferrer" className="source-link">Photo & technique source · Free Exercise DB ↗</a></div> : warmup ? <div className="warmup-instructions"><div className="warmup-dose"><Flame size={22} /><strong>{warmup.dose}</strong></div><p>{warmup.note}</p><button className={`warmup-check ${warmup.done ? 'checked' : ''}`} aria-pressed={warmup.done} onClick={completeWarmup}><Check size={19} />{warmup.done ? 'Warm-up completed' : 'Mark warm-up complete'}</button></div> : exercise && <div className="focused-sets"><p className="previous">{previous ? `Previous: ${previous.sets.map(s => `${s.weight} kg × ${s.reps}`).join(' · ')}` : 'First time with this exercise · Choose your starting load'}</p><div className="set-row labels"><span>SET</span><span>WEIGHT (KG)</span><span>REPS</span><span>DONE</span></div>{exercise.sets.map((s, si) => <div className={`set-row ${s.done ? 'set-done' : ''}`} key={si}><span>{si + 1}</span><input aria-label={`${exercise.name} set ${si + 1} weight in kilograms`} type="number" min="0" max="2000" step="0.5" inputMode="decimal" value={s.weight} onChange={e => updateSet(si, 'weight', Math.max(0, Math.min(2000, Number(e.target.value))))} /><input aria-label={`${exercise.name} set ${si + 1} reps`} type="number" min="0" max="500" inputMode="numeric" value={s.reps} onChange={e => { const reps = Math.max(0, Math.min(500, Math.floor(Number(e.target.value)))); const next = structuredClone(draft); next.exercises[exerciseIndex].sets[si].reps = reps; if (reps === 0) next.exercises[exerciseIndex].sets[si].done = false; onChange(next); }} /><button className="check-set" aria-label={`Mark ${exercise.name} set ${si + 1} complete`} aria-pressed={s.done} disabled={s.reps < 1} onClick={() => updateSet(si, 'done', !s.done)}><Check size={19} /></button></div>)}<p className="session-footnote">Check a set only after you finish it. 0 kg is available for bodyweight work.</p></div>}
         </div>
       </>}
-    </div>
+    </motion.div>
     <div className="session-controls">
       {reviewFinish ? <div className="finish-review" role="status"><b>Save this partial session?</b><p>{completedSets} of {totalSets} sets will be saved. Unchecked sets are excluded.</p><div><button className="secondary" onClick={() => setReviewFinish(false)}>Keep training</button><button className="primary" onClick={onFinish}>Save {completedSets} {completedSets === 1 ? 'set' : 'sets'} <Check size={17} /></button></div></div> : <>
       <div className="session-totals"><span>{completedSets}/{totalSets} sets <span>·</span> {warmupsDone}/{warmups.length} warm-ups</span><b>{volume(draft).toLocaleString()} kg</b></div>
@@ -95,5 +96,5 @@ export default function WorkoutSession({ draft: savedDraft, sessions, initialVie
       {(view === 'all' || active < total - 1) && <button className="finish-early" disabled={!completedSets} onClick={attemptFinish}>Finish & save workout</button>}
       </>}
     </div>
-  </section>;
+  </motion.section>;
 }

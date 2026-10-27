@@ -19,6 +19,12 @@ Production build and TypeScript checks passed. Nine domain tests cover completed
 
 ## Architecture and implementation plan
 
+### Workout selection update
+
+The dashboard now defaults to **Legs** as the requested starting routine. The weekly calendar remains unchanged. The new `WorkoutSelection` module previews the routine, opens an accessible **View Alternate Workouts** dropdown, switches between all five split days, and offers individual substitutions from the existing illustrated exercise library. Duplicate selections are excluded. **Start Workout** snapshots the chosen exercises, rebuilds the appropriate warm-ups, restores matching previous performance, and opens the one-at-a-time logger. An existing draft can be resumed or explicitly replaced; browsing alternatives alone never overwrites it. Selection changes are staged until starting and reset to Legs on a fresh page load.
+
+Implementation: `src/components/workout-selection.tsx`, `src/lib/workout-selection.ts`, and `src/app/workout-picker.css`. Run all 13 domain tests with `node --experimental-strip-types --test tests/*.test.mjs`.
+
 This starter uses **Next.js App Router**, TypeScript, and React. The server-rendered route/layout provide document metadata and the responsive shell; a client component owns browser storage and interactions. This is a small local application, so React state plus a dedicated persistence hook keeps the architecture straightforward.
 
 1. **Foundation:** viewport/safe-area settings, design tokens, responsive desktop sidebar and mobile bottom navigation.
@@ -58,6 +64,10 @@ The photographs and source technique instructions come from [Free Exercise DB](h
 The existing `form.v1` data format remains supported. New draft/session fields (`rotation`, `warmups`, `activeIndex`) are optional and validated. Old drafts keep their exercises and receive the warm-up flow on resumption.
 
 ## Design system
+
+### iPhone interface update
+
+`src/app/iphone.css` adds an iOS-inspired dark presentation: system-font typography, grouped rounded cards, a floating translucent tab bar, segmented controls, larger touch targets, native select controls, and safe-area-aware bottom sheets. This remains a responsive web app, not a native iOS application. Motion's shared tab indicator, section entrances, session sheets and exercise transitions complement CSS press and completion feedback. A `MotionConfig reducedMotion="user"` boundary and CSS media queries respect reduced motion; reduced transparency is supported where the browser exposes it. No simulated status bar or unsupported haptic API is used.
 
 - **Canvas:** `#101211`; panels `#191c19`; separators `#2b2e29`.
 - **Accent:** electric lime `#c5f467`, reserved for the primary action, active navigation, completed sets and earned achievements.
