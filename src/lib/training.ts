@@ -1,9 +1,10 @@
+import { isHealthSnapshot, type HealthSnapshot } from './health-import.ts';
 export type SetLog = { reps: number; weight: number; done: boolean };
 export type ExerciseLog = { name: string; sets: SetLog[] };
 export type WarmupLog = { name: string; dose: string; done: boolean; guideName: string; note: string };
 export type Draft = { name: string; exercises: ExerciseLog[]; warmups?: WarmupLog[]; rotation?: 'A' | 'B'; activeIndex?: number };
 export type Session = { id: string; date: string; name: string; exercises: ExerciseLog[]; warmups?: WarmupLog[]; rotation?: 'A' | 'B' };
-export type Store = { version: 1; sessions: Session[]; steps: Record<string, number>; draft: Draft | null };
+export type Store = { version: 1; sessions: Session[]; steps: Record<string, number>; draft: Draft | null; health?: HealthSnapshot };
 export const initialStore: Store = { version: 1, sessions: [], steps: {}, draft: null };
 export const plans: Record<string, { focus: string; exercises: string[] }> = {
   Upper: { focus: 'Chest, back & shoulders', exercises: ['Bench press', 'Lat pulldown', 'Seated dumbbell press', 'Seated cable row', 'Dumbbell curl'] },
@@ -40,6 +41,7 @@ export function createDraft(name: string, sessions: Session[], date = new Date()
 export function isStore(value: unknown): value is Store {
   if (!value || typeof value !== 'object') return false;
   const v = value as Store;
+  if (v.health !== undefined && !isHealthSnapshot(v.health)) return false;
   const exercisesValid = (es: ExerciseLog[]) => Array.isArray(es) && es.every(e => !!e && typeof e.name === 'string' && Array.isArray(e.sets) && e.sets.every(s => !!s && Number.isFinite(s.reps) && s.reps >= 0 && Number.isFinite(s.weight) && s.weight >= 0 && typeof s.done === 'boolean'));
   const extrasValid = (d: Draft | Session) => (d.rotation === undefined || d.rotation === 'A' || d.rotation === 'B') && (d.warmups === undefined || (Array.isArray(d.warmups) && d.warmups.every(w => !!w && typeof w.name === 'string' && typeof w.guideName === 'string' && typeof w.note === 'string' && typeof w.dose === 'string' && typeof w.done === 'boolean')));
   if (!Array.isArray(v.sessions) || !v.sessions.every(s => !!s && extrasValid(s))) return false;

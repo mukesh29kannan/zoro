@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import './workout-picker.css';
 import './iphone.css';
+import './apple-health.css';
 export const metadata: Metadata = {
   title: 'FORM — Build your better.',
   description: 'Your personal training space. Plan, track, and see your progress.',

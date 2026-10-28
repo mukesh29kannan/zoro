@@ -1,5 +1,7 @@
 # FORM — personal fitness tracking
 
+Apple Health file imports are now available on Overview and Activity. See [the import guide](docs/apple-health-import.md) for iPhone export steps, supported metrics, the JSON/Shortcuts format and data-handling limits. This remains a browser-local import workflow.
+
 A working mobile-first Next.js starter with a dark botanical / technical visual direction. All training data stays in this browser. No account or backend is required.
 
 ## Run
