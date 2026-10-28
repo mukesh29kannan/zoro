@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHealthExport, parseHealthSummary, isHealthSnapshot, mergeHealth } from '../src/lib/health-import.ts';
+import { parseHealthExport, parseHealthFile, createHealthXmlParser, parseHealthSummary, isHealthSnapshot, mergeHealth } from '../src/lib/health-import.ts';
 import { initialStore, isStore } from '../src/lib/training.ts';
 
 const record = (type, value, unit, source = 'iPhone', date = '2026-10-29', time = '09:00:00') => `<Record type="HKQuantityTypeIdentifier${type}" sourceName="${source}" startDate="${date} ${time} +0530" endDate="${date} 09:10:00 +0530" value="${value}" unit="${unit}"/>`;
@@ -63,4 +63,36 @@ test('non-Health files, external entity definitions and empty exports are reject
   assert.throws(() => parseHealthExport('<wrong/>', '2026-01-01', '2026-12-31'));
   assert.throws(() => parseHealthExport('<!ENTITY x SYSTEM "https://example.com"><HealthData></HealthData>', '2026-01-01', '2026-12-31'));
   assert.throws(() => parse(''));
+});
+
+test('streamed XML handles one-character boundaries, declarations, comments and quoted angle brackets', () => {
+  const parser = createHealthXmlParser('2026-10-01', '2026-10-29');
+  const content = `<?xml version="1.0"?><!DOCTYPE HealthData [<!ELEMENT HealthData ANY>]><HealthData><!--${record('StepCount', 999, 'count')}--><![CDATA[${record('StepCount', 999, 'count')}]]>${record('StepCount', 123, 'count', 'iPhone > Personal')}</HealthData>`;
+  for (const char of content) parser.write(char);
+  assert.equal(parser.finish().sources['iPhone > Personal'].days['2026-10-29'].steps, 123);
+});
+
+test('chunked file import accepts XML larger than 40 MB without reading the whole file as text', async () => {
+  const historical = record('StepCount', 1, 'count', 'iPhone', '2020-01-01') + '\n';
+  const repeats = Math.ceil(42 * 1024 * 1024 / historical.length);
+  class ChunkOnlyBlob extends Blob { text() { throw new Error('Whole-file reads are forbidden in this test'); } }
+  const file = new ChunkOnlyBlob(['<HealthData>', historical.repeat(repeats), record('StepCount', 7654, 'count', 'Téléphone 📱'), '</HealthData>']);
+  assert.ok(file.size > 40 * 1024 * 1024);
+  const progress = [];
+  const parsed = await parseHealthFile(file, '2026-10-01', '2026-10-29', { onProgress: percent => progress.push(percent) });
+  assert.equal(parsed.sources['Téléphone 📱'].days['2026-10-29'].steps, 7654);
+  assert.equal(Object.keys(parsed.sources).length, 1);
+  assert.equal(progress.at(-1), 100);
+  assert.ok(progress.length > 2);
+  assert.ok(progress.every((n, i) => i === 0 || n >= progress[i - 1]));
+});
+
+test('cancelling a file import stops before returning a preview', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(parseHealthFile(new Blob([xml(record('StepCount', 10, 'count'))]), '2026-10-01', '2026-10-29', { signal: controller.signal }), { name: 'AbortError' });
+});
+
+test('truncated streamed XML is rejected even when a valid activity record was read', async () => {
+  await assert.rejects(parseHealthFile(new Blob(['<HealthData>', record('StepCount', 10, 'count')]), '2026-10-01', '2026-10-29'), /incomplete or invalid/);
 });

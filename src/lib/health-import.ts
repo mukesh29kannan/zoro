@@ -10,48 +10,128 @@ function attrs(tag: string) { return Object.fromEntries([...tag.matchAll(/([\w:-
 const metrics: Record<string, keyof HealthDay> = { HKQuantityTypeIdentifierStepCount: 'steps', HKQuantityTypeIdentifierDistanceWalkingRunning: 'distanceKm', HKQuantityTypeIdentifierActiveEnergyBurned: 'activeEnergyKcal' };
 const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-export function parseHealthExport(text: string, earliest: string, latest: string): HealthPreview {
-  if (text.length > 40 * 1024 * 1024) throw new Error('This XML file is over 40 MB. Use a smaller Shortcuts JSON export instead.');
-  if (!/<HealthData(?:\s|>)/.test(text) || !/<\/HealthData>\s*$/.test(text) || /<!ENTITY/i.test(text)) throw new Error('Choose Apple Health’s export.xml file, or a supported daily-summary JSON file.');
+export function createHealthXmlParser(earliest: string, latest: string) {
   const result: HealthPreview = { sources: Object.create(null), skipped: 0 };
   const seen = new Set<string>();
-  for (const match of text.matchAll(/<(Record|Workout)\b(?:"[^"]*"|'[^']*'|[^'">])*>/g)) {
-    const a = attrs(match[0]); const metric = Object.hasOwn(metrics, a.type) ? metrics[a.type] : undefined;
-    if (match[1] === 'Record' && !metric) continue;
+  let buffer = '';
+  let opened = false;
+  let closed = false;
+  let skipUntil: string | null = null;
+  const invalid = () => new Error('Choose a complete Apple Health export.xml file. The XML is incomplete or invalid.');
+  function consume(kind: string, tag: string) {
+    const a = attrs(tag); const metric = Object.hasOwn(metrics, a.type) ? metrics[a.type] : undefined;
+    if (kind === 'Record' && !metric) return;
     const date = a.startDate?.slice(0, 10);
-    if (!date || !validDay(date) || date < earliest || date > latest) continue;
+    if (!date || !validDay(date) || date < earliest || date > latest) return;
     const source = a.sourceName?.trim().slice(0, 150) || 'Unknown source';
-    const id = JSON.stringify([match[1], source, a.type ?? a.workoutActivityType, a.startDate, a.endDate, a.value, a.duration]);
-    if (seen.has(id)) continue;
+    const id = JSON.stringify([kind, source, a.type ?? a.workoutActivityType, a.startDate, a.endDate, a.value, a.duration]);
+    if (seen.has(id)) return;
     seen.add(id);
-    if (seen.size > 300000) throw new Error('This export contains too many activity records. Import a smaller daily-summary JSON file.');
-    if (match[1] === 'Workout') {
+    if (kind === 'Workout') {
       const duration = Number(a.duration); const factor = a.durationUnit === 's' ? 1 / 60 : a.durationUnit === 'hr' ? 60 : a.durationUnit === 'min' ? 1 : NaN;
-      if (!finite(duration) || !Number.isFinite(factor) || duration * factor > 1440) { result.skipped++; continue; }
+      if (!finite(duration) || !Number.isFinite(factor) || duration * factor > 1440) { result.skipped++; return; }
       const group = result.sources[source] ??= { days: Object.create(null), workouts: [] };
       group.workouts.push({ id, type: (a.workoutActivityType ?? 'Workout').replace('HKWorkoutActivityType', '').replace(/([a-z])([A-Z])/g, '$1 $2'), date, start: a.startDate, minutes: Math.round(duration * factor * 10) / 10 });
-      continue;
+      return;
     }
-    if (!metric) continue;
+    if (!metric) return;
     const value = Number(a.value);
     let converted = value;
     if (metric === 'steps' && (a.unit !== 'count' || !Number.isInteger(value))) converted = NaN;
     if (metric === 'distanceKm') converted = a.unit === 'km' ? value : a.unit === 'mi' ? value * 1.609344 : a.unit === 'm' ? value / 1000 : NaN;
     if (metric === 'activeEnergyKcal') converted = a.unit === 'kcal' ? value : a.unit === 'kJ' ? value / 4.184 : NaN;
-    if (!finite(converted) || converted > 1000000000 || a.value?.trim() === '') { result.skipped++; continue; }
+    if (!finite(converted) || converted > 1000000000 || a.value?.trim() === '') { result.skipped++; return; }
     const group = result.sources[source] ??= { days: Object.create(null), workouts: [] };
     const day = group.days[date] ??= {};
     const total = (day[metric] ?? 0) + converted;
-    if (!Number.isFinite(total)) { result.skipped++; continue; }
+    if (!Number.isFinite(total)) { result.skipped++; return; }
     day[metric] = total;
   }
-  if (!Object.keys(result.sources).length) throw new Error('No supported activity was found in the selected date range. Try a larger range or a different export.');
-  return result;
+  function write(chunk: string) {
+    buffer += chunk;
+    let cursor = 0;
+    while (cursor < buffer.length) {
+      if (skipUntil) {
+        const end = buffer.indexOf(skipUntil, cursor);
+        if (end < 0) { buffer = buffer.slice(-2); return; }
+        cursor = end + skipUntil.length; skipUntil = null;
+        continue;
+      }
+      const start = buffer.indexOf('<', cursor);
+      const text = buffer.slice(cursor, start < 0 ? undefined : start);
+      if ((!opened || closed) && text.trim()) throw invalid();
+      if (start < 0) { cursor = buffer.length; break; }
+      if (buffer.startsWith('<!--', start)) {
+        const end = buffer.indexOf('-->', start + 4);
+        if (end < 0) { skipUntil = '-->'; buffer = buffer.slice(-2); return; }
+        cursor = end + 3; continue;
+      }
+      if (buffer.startsWith('<![CDATA[', start)) {
+        if (!opened || closed) throw invalid();
+        const end = buffer.indexOf(']]>', start + 9);
+        if (end < 0) { skipUntil = ']]>'; buffer = buffer.slice(-2); return; }
+        cursor = end + 3; continue;
+      }
+      let quote = ''; let brackets = 0; let end = start + 1;
+      for (; end < buffer.length; end++) {
+        const c = buffer[end];
+        if (quote) { if (c === quote) quote = ''; continue; }
+        if (c === '"' || c === "'") { quote = c; continue; }
+        if (c === '[') brackets++;
+        else if (c === ']') brackets--;
+        else if (c === '>' && brackets === 0) break;
+      }
+      if (end === buffer.length) { cursor = start; break; }
+      const tag = buffer.slice(start, end + 1);
+      if (/<!ENTITY/i.test(tag)) throw new Error('Custom XML entities are not supported. Choose the original Apple Health export.');
+      if (/^<HealthData(?:\s|>)/.test(tag)) { if (opened) throw invalid(); opened = true; }
+      else if (/^<\/HealthData\s*>$/.test(tag)) { if (!opened || closed) throw invalid(); closed = true; }
+      else if (/^<\?xml(?:\s|\?)/.test(tag) || /^<!DOCTYPE\s+HealthData(?:\s|>)/.test(tag)) { if (opened) throw invalid(); }
+      else {
+        if (!opened || closed) throw invalid();
+        const kind = /^<(Record|Workout)\b/.exec(tag)?.[1];
+        if (kind) consume(kind, tag);
+      }
+      cursor = end + 1;
+    }
+    buffer = buffer.slice(cursor);
+  }
+  function finish() {
+    if (buffer.trim() || skipUntil || !opened || !closed) throw invalid();
+    if (!Object.keys(result.sources).length) throw new Error('No supported activity was found in the selected date range. Try a larger range or a different export.');
+    return result;
+  }
+  return { write, finish };
+}
+
+export function parseHealthExport(text: string, earliest: string, latest: string): HealthPreview {
+  const parser = createHealthXmlParser(earliest, latest);
+  parser.write(text);
+  return parser.finish();
+}
+
+export async function parseHealthFile(file: Blob, earliest: string, latest: string, options: { signal?: AbortSignal; onProgress?: (percent: number) => void } = {}): Promise<HealthPreview> {
+  const parser = createHealthXmlParser(earliest, latest);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const chunkSize = 512 * 1024;
+  const checkCancelled = () => { if (options.signal?.aborted) throw new DOMException('Import cancelled.', 'AbortError'); };
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    checkCancelled();
+    const bytes = await file.slice(offset, offset + chunkSize).arrayBuffer();
+    checkCancelled();
+    parser.write(decoder.decode(bytes, { stream: true }));
+    options.onProgress?.(Math.min(100, Math.round(Math.min(offset + chunkSize, file.size) / file.size * 100)));
+    // Give Safari a chance to paint progress and handle Cancel between chunks.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  checkCancelled();
+  parser.write(decoder.decode());
+  return parser.finish();
 }
 
 export function parseHealthSummary(text: string, earliest: string, latest: string): HealthPreview {
   const raw: unknown = JSON.parse(text);
-  if (!raw || typeof raw !== 'object' || !('days' in raw) || !Array.isArray(raw.days) || raw.days.length > 3660) throw new Error('JSON must contain a days array. See the sample format below.');
+  if (!raw || typeof raw !== 'object' || !('days' in raw) || !Array.isArray(raw.days)) throw new Error('JSON must contain a days array. See the sample format below.');
   const days: Record<string, HealthDay> = Object.create(null);
   for (const item of raw.days) {
     if (!item || typeof item !== 'object' || !validDay(item.date)) throw new Error('Each daily summary needs a valid YYYY-MM-DD date.');

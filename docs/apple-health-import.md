@@ -6,7 +6,7 @@ Open **Activity → Apple Health → Import Apple Health** (also available on Ov
 
 1. In Health, tap your profile picture and **Export All Health Data**. Save the archive to Files.
 2. Tap the ZIP in Files to unzip it. Inside `apple_health_export`, select `export.xml` using FORM's import picker.
-3. Choose the last 7, 30 or 90 days before selecting a file. XML/JSON files up to 40 MB are supported; ZIPs must be extracted first.
+3. Choose the last 7, 30 or 90 days before selecting a file. There is no file-size cutoff. XML is read in 512 KB chunks, with progress and a Cancel button; ZIPs must be extracted first.
 4. If the file has multiple activity sources, explicitly select one. Phone and Watch sources are not added together.
 5. Review daily totals and workout counts, then **Confirm import**. The dashboard checkbox controls whether imported steps replace existing step totals for matching dates.
 
@@ -43,6 +43,6 @@ Source: [Apple — Find and Filter actions](https://support.apple.com/en-ph/guid
 
 ## Implementation
 
-`src/lib/health-import.ts` parses only supported XML attributes and summary JSON. XML declarations of custom entities are rejected; no external XML resources are loaded. Inputs have a 40 MB limit and a 300,000 supported-record bound. `src/components/apple-health.tsx` owns file selection, preview, source choice and confirmation. The store's optional `health` field is validated on reload, preserving legacy logs. Persistence failures remain visible and require exporting an in-memory backup.
+`src/lib/health-import.ts` parses only supported XML attributes and summary JSON. XML declarations of custom entities are rejected; no external XML resources are loaded. The XML parser incrementally decodes UTF-8 and carries incomplete tags across chunk boundaries. Comments and CDATA are skipped without retaining their full contents. Only selected-date metrics, workout records and their deduplication keys are retained; the entire XML is never loaded as a string. There is no file-size or activity-record-count cutoff. Real device memory and processing time still apply to retained records. JSON daily summaries use a whole-file read. `src/components/apple-health.tsx` owns progress, cancellation, preview, source choice and confirmation. Closing or unmounting the importer cancels an active XML read. The store's optional `health` field is validated on reload, preserving legacy logs. Persistence failures remain visible and require exporting an in-memory backup.
 
 Run `node --experimental-strip-types --test tests/*.test.mjs` for the domain tests. No real health data is used by the checked-in tests.
