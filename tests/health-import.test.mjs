@@ -96,3 +96,9 @@ test('cancelling a file import stops before returning a preview', async () => {
 test('truncated streamed XML is rejected even when a valid activity record was read', async () => {
   await assert.rejects(parseHealthFile(new Blob(['<HealthData>', record('StepCount', 10, 'count')]), '2026-10-01', '2026-10-29'), /incomplete or invalid/);
 });
+
+test('malformed nesting and invalid attributes are rejected even after a usable record', () => {
+  for (const suffix of ['<Broken></HealthData>', '<Broken></Other></HealthData>', '<Record broken></Record></HealthData>', '<Record value="1" value="2"/></HealthData>']) {
+    assert.throws(() => parseHealthExport('<HealthData>' + record('StepCount', 10, 'count') + suffix, '2026-10-01', '2026-10-29'), /incomplete or invalid/);
+  }
+});

@@ -3,3 +3,6 @@ node_modules
 out
 *.tsbuildinfo
 tmp/
+
+playwright-report/
+test-results/

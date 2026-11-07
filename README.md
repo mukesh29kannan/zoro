@@ -1,152 +1,121 @@
 # FORM — personal fitness tracking
 
-Apple Health file imports are now available on Overview and Activity. See [the import guide](docs/apple-health-import.md) for iPhone export steps, supported metrics, the JSON/Shortcuts format and data-handling limits. This remains a browser-local import workflow.
+A mobile-first Next.js / React / TypeScript fitness tracker with the existing black, rounded iPhone-style surfaces, lime accents, Motion transitions and reduced-motion support. Records stay in the browser; there is no account, backend or telemetry.
 
-A working mobile-first Next.js starter with a dark botanical / technical visual direction. All training data stays in this browser. No account or backend is required.
+## Run and verify
 
-## Run
+Use Node.js 22 or newer.
 
 ```sh
-npm install
+npm ci
 npm run dev
+npm test
+npm run typecheck
+npm run build
+npm start
 ```
 
-Open http://localhost:3000. Production: `npm run build`, then `npm start`. `npm run typecheck` verifies TypeScript. Node.js 22 is used for this project. The committed lockfile pins the installed dependency versions.
+Browser tests run against a production build on an isolated `127.0.0.1:3024` origin:
 
-The handoff preview runs at http://localhost:3017 because another local application occupied the default localhost address. Run `npm run start -- --port 3017` to restart it after building.
+```sh
+npx playwright install chromium
+npm run build
+npm run test:e2e
+```
 
-### Verification
+The browser suite uses Chromium with mobile and desktop viewports. It is not a substitute for testing on a physical iPhone Safari.
 
-Production build and TypeScript checks passed. Nine domain tests cover completed-set volume, previous-performance draft creation, local dates, storage compatibility, Monday rotation boundaries, stable main lifts, frozen drafts, separate warm-up tracking, and all 66 local photos; run `node --experimental-strip-types --test tests/training.test.mjs` on Node 22. Browser checks covered a 393 × 852 phone viewport and desktop layout, single/all exercise views, technique tabs, warm-up and exercise-position persistence, partial-session completion, weekly previews, badges, step entry, and reload persistence. Disposable test records are isolated on the `127.0.0.1:3017` origin. Physical iPhone Safari testing has not been performed.
+## First visit and training plans
 
-## Architecture and implementation plan
+First-time visitors enter their name and can optionally add a birth date, height (cm) and weight (kg). They can then answer four training questions (experience, available days, goal and equipment), choose a split directly, or build their own. Suggestions are explained and can be overridden. Once a plan is saved, returning visits open the dashboard directly. Existing records without preferences retain the original hybrid split.
 
-### Workout selection update
+The presets include two- and three-day full body, four-day upper/lower, three- and six-day push/pull/legs, the original five-day upper/lower × PPL hybrid, five-day body-part and six-day Arnold splits. Dumbbell and home bodyweight options are also included. Home sessions now combine squats/lunges, push-up variations, bridges and core movements. Check the listed equipment for each movement; some home-friendly exercises require a bench, sturdy step, bands or pull-up bar. Home sessions use preparation that does not require a stationary bike.
 
-The dashboard now defaults to **Legs** as the requested starting routine. The weekly calendar remains unchanged. The new `WorkoutSelection` module previews the routine, opens an accessible **View Alternate Workouts** dropdown, switches between all five split days, and offers individual substitutions from the existing illustrated exercise library. Duplicate selections are excluded. **Start Workout** snapshots the chosen exercises, rebuilds the appropriate warm-ups, restores matching previous performance, and opens the one-at-a-time logger. An existing draft can be resumed or explicitly replaced; browsing alternatives alone never overwrites it. Selection changes are staged until starting and reset to Legs on a fresh page load.
+Use **Change split** on the dashboard or the settings control in the header at any time. Switching splits keeps completed history and an unfinished workout. Starting a replacement workout asks explicitly before replacing the draft.
 
-Implementation: `src/components/workout-selection.tsx`, `src/lib/workout-selection.ts`, and `src/app/workout-picker.css`. Run all 13 domain tests with `node --experimental-strip-types --test tests/*.test.mjs`.
+The custom builder supports seven calendar weekdays, training/recovery toggles, session names, 1–12 unique exercises per training day and exercise ordering. It saves reusable custom splits, which can be selected and edited later. Every exercise starts with three working sets. All presets and custom selections use the same local illustrated exercise gallery.
 
-This starter uses **Next.js App Router**, TypeScript, and React. The server-rendered route/layout provide document metadata and the responsive shell; a client component owns browser storage and interactions. This is a small local application, so React state plus a dedicated persistence hook keeps the architecture straightforward.
+The original hybrid retains its Monday-based A/B accessory rotation. Other presets and custom splits keep their selected exercises. A started draft snapshots its exercises and remains stable across plan and calendar changes.
 
-1. **Foundation:** viewport/safe-area settings, design tokens, responsive desktop sidebar and mobile bottom navigation.
-2. **Training:** five split days with an automatic A/B accessory rotation; a Monday-first Upper / Lower / Rest / Push / Pull / Legs / Rest schedule; optional session selection; three sets per exercise. A preview shows next week's variations. Main lifts stay consistent.
-3. **Logging:** one exercise at a time by default, with an All exercises view for the entire session. Each exercise has Log sets and How to do it tabs, two real demonstration photos, and technique instructions. A persistent draft stores weight/reps, checked sets, warm-up completion, and current exercise. Only checked working sets enter training volume.
-4. **Movement:** manually record or correct daily steps for today or previous dates; show the 10,000-step reference goal and seven-day history. Saving replaces that day's total rather than adding to it.
-5. **Insights:** weekly workout count, total volume, last-seven-day charts, and expandable session history under Training. No fabricated sample progress is mixed into personal records.
-6. **Achievements:** first workout, 10,000-step day, five completed workouts, and 10,000 kg cumulative volume. Completion opens an animated celebration.
-7. **Resilience:** versioned storage, structural validation, failure messages, JSON export, keyboard focus containment, Escape dismissal, reduced-motion support, and safe-area spacing.
+## Profile and personalization
 
-### Component breakdown
+Use the profile control in the header (or desktop sidebar) to edit the name, birth date and optional measurements. Existing users without a profile keep their dashboard and see an invitation to add details. Removing optional measurements is supported. Age is derived from local calendar birthdays.
 
-| File / component | Responsibility |
+Name, age and supplied measurements are shown alongside split selection. Experience, available days, goals and equipment drive the starting-schedule rules; height and weight are optional references and are not used to invent body-size-based training prescriptions. Names personalize greetings, the sidebar, workout encouragement and completion messages. Profile data stays local and is included in exports.
+
+## Exercise previews and insights
+
+The gallery includes home/gym filters, equipment and muscle filters, search and incremental loading.
+
+Tap an exercise in the pre-workout preview, plan preview, custom builder, Library or session history to open its detail sheet. Starting a workout is not required to inspect an exercise. Details include two local photos, equipment, muscles, technique instructions and source attribution.
+
+Insights use completed working sets only: workout count, set count, total external-load volume (kg × repetitions), heaviest set, first-to-latest heaviest-load change, a chronological load chart and exercise history. Bodyweight sets entered as 0 kg count as completed work without estimating bodyweight tonnage. A load change is not a repetition-adjusted strength estimate. Empty histories remain empty; the app does not invent progress.
+
+During workouts, short original motivational lines address the user by name at intervals and after progress changes. A Pause/Resume control freezes the current line. Reduced-motion preferences remove the animation and disable automatic rotation. Quotes do not affect logging or persistence.
+
+The workout logger supports guided warm-ups, one-at-a-time and all-exercise views, previous matching exercise performance, partial session saving and persistent exercise position. Warm-ups are independent from working sets and lifting volume.
+
+## Backups and moving to another phone
+
+Open the header **Backup and transfer data** control (also available under Training). On a fresh device, backup import is available directly on the welcome screen.
+
+1. **Export all data** on the original device. Save or share the downloaded JSON file.
+2. Open FORM on the other device and choose **Import backup**.
+3. Review the plan, session count, step records, custom splits, unfinished workout and imported Health activity.
+4. Choose **Restore this backup**. The receiving browser continues with the imported plan, history and exact unfinished draft, including weights, reps, checked sets, warm-ups and exercise position. Profile details are included. Profile-only backups resume plan setup, while older logs retain their original split.
+
+Restore replaces the receiving device's current data. Export that data first to retain both copies. It does not merge independent histories. Legacy raw `form.v1` exports are accepted and use the original split. New exports include a FORM format/version envelope. Unsupported or malformed backups are rejected without changing current records. Apple Health summary JSON and FORM backups are different file formats and have separate import controls.
+
+A successful restore retains the previous local file in `form.recovery` before replacement. If storage is full, restore fails without replacing current records. Unreadable stored data is protected from ordinary writes and can be downloaded as its original JSON text. There is no automatic cloud backup or synchronization; repeat export/import to transfer later changes.
+
+## Persistence and resilience
+
+- Data is validated on hydration and restore, including dates, finite nonnegative values, session identifiers, draft position and custom plan structure.
+- Draft input writes are batched over 400 ms. Completing sessions and other deliberate saves flush immediately. Page hiding/unloading also flushes pending edits.
+- Failed writes leave current work in memory and show an export warning. Do not close the browser without exporting if saving fails.
+- Cross-tab changes are detected through storage events and a comparison before writing. Stale tabs pause writes and offer export/reload instead of silently replacing changed records. This is conservative conflict protection, not collaborative multi-tab merging.
+- Calendar displays refresh every 30 seconds and when visibility changes. Completed workouts use the actual local completion date. Weekly totals exclude future-dated records.
+- Native modal sheets manage focus, Escape dismissal and background interaction. The workout and step dialogs also contain keyboard focus and make the dashboard inert.
+
+## Apple Health
+
+File import supports steps, walking/running distance, active energy and recorded workouts. XML is read in chunks, with progress and cancellation. Choose one source, preview it and confirm before saving. Imports are local and do not establish a HealthKit connection. See [the Apple Health guide](docs/apple-health-import.md) for export steps, formats, aggregation and limitations.
+
+## Offline and installation
+
+The manifest and icons support home-screen installation. Production builds register a service worker on HTTPS or localhost. After its initial online installation finishes, it caches the app shell, bundled scripts/styles, icons and exercise photographs for offline reopening. Data stays in localStorage and is never placed in the service-worker cache. The worker is disabled during development. Storage eviction, denied caching and private-browser restrictions can still affect offline availability; export backups for durable transfer.
+
+The interface uses system fonts, with no external font request. Main application and exercise assets are served locally.
+
+## Architecture
+
+| Module | Responsibility |
 | --- | --- |
-| `src/app/layout.tsx` | Root document, metadata, viewport and global CSS |
-| `src/app/page.tsx` | App Router entry point |
-| `src/components/fitness-app.tsx` | Dashboard, weekly plan, navigation, step dialog, set logger, session history, charts, achievements |
-| `src/components/workout-session.tsx` | Guided warm-up and exercise flow, all-exercise list, details, photos, logging and partial-session review |
-| `src/components/todays-plan.tsx` | Full session preview, this-week/next-week comparison, rotation explanation |
-| `src/lib/exercise-catalog.json` | 33 locally bundled technique guides and photo paths |
-| `public/exercises/` | 66 actual exercise demonstration photos, source attribution and Unlicense |
-| `Stat` | Reusable metric card |
-| `src/components/use-local-store.ts` | Hydration, validation, localStorage writes and storage error state |
-| `src/lib/training.ts` | Data types, split templates, local calendar dates, draft creation, validation and volume calculation |
-| `src/app/globals.css` | Design tokens, layouts, touch targets, breakpoints, motion preferences |
+| `src/app/layout.tsx`, `page.tsx`, `manifest.ts` | App Router shell, metadata, styles, installation |
+| `src/components/fitness-app.tsx` | Dashboard, navigation and application coordination |
+| `src/components/program-setup.tsx` | Welcome flow, questionnaire, split browser and custom builder |
+| `src/components/exercise-library.tsx` | Searchable/filterable gallery, detail sheets and progress |
+| `src/components/workout-selection.tsx` | Pre-start preview, substitutions, resume/replace |
+| `src/components/workout-session.tsx` | Warm-ups, set logging, technique photos and partial finish |
+| `src/components/data-transfer.tsx` | Backup file review, export and restore |
+| `src/components/use-local-store.ts` | Hydration, protected storage, deferred draft writes and conflicts |
+| `src/lib/training.ts` | Logging model, original routines, dates, validation and volume |
+| `src/lib/programs.ts` | Presets, custom plan schema, questionnaire rules and exercise insights |
+| `src/components/profile-editor.tsx`, `src/lib/profile.ts` | Profile setup, editing, validation and local age calculation |
+| `src/components/workout-encouragement.tsx` | Pausable, personalized workout quotes with reduced-motion behavior |
+| `src/lib/exercise-names.ts` | Generated exercise names and home eligibility for validation and warm-ups |
+| `src/lib/backup.ts` | Portable and legacy backup formats |
+| `src/lib/health-import.ts` | Chunked XML, summary JSON, validation and Health merges |
+| `src/components/sheet.tsx` | Accessible native dialog wrapper |
+| `public/sw.js`, `src/components/offline-support.tsx` | Production offline shell caching |
+| `src/app/features.css` | Responsive extensions using the existing theme |
 
-For a larger release, further split the main client component into `WeeklyPlan`, `WorkoutHero`, `StepTracker`, `ProgressChart`, `SessionHistory`, and `AchievementGrid`. The session flow and domain model already live separately.
+## Exercise assets
 
-### Weekly variety, preparation and image sources
+The 100 local guides and 200 photographs come from [Free Exercise DB](https://github.com/yuhonas/free-exercise-db), under the Unlicense. See `public/exercises/ATTRIBUTION.md` and `LICENSE.md`. No generated exercise photography or external image service is used.
 
-`rotationForDate` chooses A or B by local calendar week, anchored to Monday, September 7, 2026. Rotation changes only on Mondays and repeats every two weeks. `weeklyExercises` selects the appropriate five-exercise plan. `createDraft` snapshots it, so an existing draft never silently changes at midnight or on a new week. Previous performance is matched by exact exercise name; different variations do not inherit an unrelated load.
+To regenerate, download the upstream combined dataset to `tmp/exercises.json` and run `node scripts/prepare-exercises.mjs --download`. The script also regenerates the offline image list. Change the service-worker cache version when changing its precached assets in a release.
 
-Each session starts with easy stationary cycling, arm circles (upper/push/pull) or bodyweight squats (lower/legs), then light rehearsal sets of the first lift. Warm-ups have their own completion flags, separate from sets and volume. Their structure follows the dynamic-preparation approach described by [ACE Fitness](https://www.acefitness.org/resources/pros/expert-articles/5404/5-reasons-movement-preparation-is-an-effective-warm-up-strategy/).
+## Remaining product scope
 
-The photographs and source technique instructions come from [Free Exercise DB](https://github.com/yuhonas/free-exercise-db), distributed under the Unlicense. Warm-up instructions are adapted to match this app's easy doses. All 66 images are served locally; no external image service, API key or generated exercise imagery is used. See `public/exercises/ATTRIBUTION.md` and `LICENSE.md`. To regenerate the selected catalog, download the upstream combined dataset to `tmp/exercises.json` and run `node scripts/prepare-exercises.mjs --download`.
-
-The existing `form.v1` data format remains supported. New draft/session fields (`rotation`, `warmups`, `activeIndex`) are optional and validated. Old drafts keep their exercises and receive the warm-up flow on resumption.
-
-## Design system
-
-### iPhone interface update
-
-`src/app/iphone.css` adds an iOS-inspired dark presentation: system-font typography, grouped rounded cards, a floating translucent tab bar, segmented controls, larger touch targets, native select controls, and safe-area-aware bottom sheets. This remains a responsive web app, not a native iOS application. Motion's shared tab indicator, section entrances, session sheets and exercise transitions complement CSS press and completion feedback. A `MotionConfig reducedMotion="user"` boundary and CSS media queries respect reduced motion; reduced transparency is supported where the browser exposes it. No simulated status bar or unsupported haptic API is used.
-
-- **Canvas:** `#101211`; panels `#191c19`; separators `#2b2e29`.
-- **Accent:** electric lime `#c5f467`, reserved for the primary action, active navigation, completed sets and earned achievements.
-- **Text:** warm white `#f1f3ec`, secondary sage `#90958b`.
-- **Typography:** Manrope for display and headings; DM Sans for controls/body; sans-serif fallback. Google Fonts is optional at runtime; self-host the font files for a fully network-independent appearance.
-- **Spacing:** 4/8/12/16/24/32/40 px rhythm. Cards use 10–13 px radii; dialogs use 20 px.
-- **Mobile:** fluid widths with 600/800/1150 px adaptations, no hard-coded device dimensions. Designed for contemporary iPhone portrait widths and responsive down to 320 px. Safe-area insets protect bottom navigation. Primary controls and set inputs are at least 44–48 px; numeric input text is 16 px to avoid iOS focus zoom. Some secondary icon controls are compact.
-- **Motion:** short press states, modal fades, chart transitions and a spring-like completion reveal. Reduced-motion preferences disable CSS motion and chart animation and remove the completion scale transition.
-- **Visual language:** restrained orbit artwork rendered in CSS/SVG, oversized session typography, subtle green depth and compact technical labels. No external image assets are required.
-
-## Critical code patterns
-
-### Hydrate only in the browser
-
-The hook reads after mount so server rendering never accesses `window`. Writes happen directly in the update handler rather than in a mount effect, avoiding overwriting existing data with defaults before hydration.
-
-```tsx
-useEffect(() => {
-  const raw = localStorage.getItem('form.v1');
-  if (raw) {
-    const parsed: unknown = JSON.parse(raw);
-    if (isStore(parsed)) setData(parsed);
-  }
-  setReady(true);
-}, []);
-
-function update(next: Store) {
-  setData(next);
-  localStorage.setItem('form.v1', JSON.stringify(next));
-}
-```
-
-The actual hook wraps reads and writes in `try/catch` and displays an error when persistence fails. After a write failure the current session remains in memory so it can be exported.
-
-### Logging and overload comparison
-
-```tsx
-const draft = structuredClone(data.draft!);
-draft.exercises[exerciseIndex].sets[setIndex].weight = weight;
-update({ ...data, draft });
-```
-
-New drafts copy the most recent logged reps and weights for each exercise, clearing completion flags. The UI prints all previous working sets beside the current inputs; this supports comparing like-for-like performance without automatically prescribing heavier loads. Weight is entered in kg; bodyweight exercises can use 0 kg. Volume is external load × repetitions and therefore does not estimate bodyweight tonnage.
-
-```ts
-const completedVolume = exercise.sets.reduce(
-  (sum, set) => sum + (set.done ? set.weight * set.reps : 0),
-  0
-);
-```
-
-### Celebration
-
-```tsx
-<motion.section
-  initial={{ scale: reduceMotion ? 1 : 0.8 }}
-  animate={{ scale: 1 }}
->
-  <Trophy />
-  <h2>Stronger than yesterday.</h2>
-</motion.section>
-```
-
-## Libraries
-
-- **Next.js App Router:** routing, server/client boundaries and production builds. [Official docs](https://nextjs.org/docs/app/getting-started).
-- **Motion for React:** modal and completion animation; the current name for Framer Motion. [Official docs](https://motion.dev/docs/react).
-- **Recharts:** responsive React/SVG area charts and tooltips. [Responsive sizing](https://recharts.github.io/en-US/guide/sizes/). Chart.js is an alternative if you later need dense canvas charts; this small dashboard does not need both.
-- **Lucide React:** consistent lightweight SVG icon components.
-- **Native localStorage:** sufficient for a personal text-based log. Consider IndexedDB when adding large histories, photos or more complex local queries.
-
-## Scope and next iterations
-
-- Step tracking currently means **manual entry** from your phone/watch. This starter does not read pedometer or Apple Health data.
-- Local persistence is specific to this browser and origin. Clearing browser data removes records. Use the header download button for a JSON backup. Restore/import and cross-device synchronization are not implemented.
-- Use one active browser tab for logging; concurrent-tab conflict resolution is not implemented.
-- There is no service worker or offline app-shell cache yet. Stored records survive reloads, but reopening the application still requires its assets to be available. Add a manifest, icons and service worker for a fuller installed experience.
-- The split and 10,000-step goal are starter defaults. Plan editing, adjustable goals, lbs conversion, rest timers, per-exercise trend charts and program progression settings are sensible next iterations.
-- Session records use local calendar dates. A draft completed after midnight is assigned to its completion date.
-- This implementation has no backend or telemetry. The optional font stylesheet contacts Google Fonts.
+No automatic device sync, account system, editable historical sessions, lbs conversion, adjustable step goal, rest timer or automated load prescription is implemented. Health workouts remain separate from lifting logs. Weekly planning is a schedule template rather than a medical or individualized coaching assessment.

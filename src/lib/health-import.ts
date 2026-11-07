@@ -4,7 +4,7 @@ export type HealthSnapshot = { importedAt: string; source: string; days: Record<
 export type HealthPreview = { sources: Record<string, { days: Record<string, HealthDay>; workouts: HealthWorkout[] }>; skipped: number };
 
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
-export function validDay(day: string) { return dayPattern.test(day) && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day; }
+export function validDay(day: string) { return typeof day === 'string' && dayPattern.test(day) && !Number.isNaN(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day; }
 function decode(value: string) { return value.replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" }[entity]!)); }
 function attrs(tag: string) { return Object.fromEntries([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map(m => [m[1], decode(m[2] ?? m[3])])); }
 const metrics: Record<string, keyof HealthDay> = { HKQuantityTypeIdentifierStepCount: 'steps', HKQuantityTypeIdentifierDistanceWalkingRunning: 'distanceKm', HKQuantityTypeIdentifierActiveEnergyBurned: 'activeEnergyKcal' };
@@ -16,6 +16,7 @@ export function createHealthXmlParser(earliest: string, latest: string) {
   let buffer = '';
   let opened = false;
   let closed = false;
+  const stack: string[] = [];
   let skipUntil: string | null = null;
   const invalid = () => new Error('Choose a complete Apple Health export.xml file. The XML is incomplete or invalid.');
   function consume(kind: string, tag: string) {
@@ -84,20 +85,36 @@ export function createHealthXmlParser(earliest: string, latest: string) {
       if (end === buffer.length) { cursor = start; break; }
       const tag = buffer.slice(start, end + 1);
       if (/<!ENTITY/i.test(tag)) throw new Error('Custom XML entities are not supported. Choose the original Apple Health export.');
-      if (/^<HealthData(?:\s|>)/.test(tag)) { if (opened) throw invalid(); opened = true; }
-      else if (/^<\/HealthData\s*>$/.test(tag)) { if (!opened || closed) throw invalid(); closed = true; }
-      else if (/^<\?xml(?:\s|\?)/.test(tag) || /^<!DOCTYPE\s+HealthData(?:\s|>)/.test(tag)) { if (opened) throw invalid(); }
-      else {
-        if (!opened || closed) throw invalid();
-        const kind = /^<(Record|Workout)\b/.exec(tag)?.[1];
-        if (kind) consume(kind, tag);
+      if (/^<\?xml\s[\s\S]*\?>$/.test(tag) || /^<!DOCTYPE\s+HealthData(?:\s|>)/.test(tag)) { if (opened) throw invalid(); }
+      else if (/^<\//.test(tag)) {
+        const close = /^<\/([\w:.-]+)\s*>$/.exec(tag);
+        if (!close || stack.pop() !== close[1]) throw invalid();
+        if (close[1] === 'HealthData') closed = true;
+      } else {
+        const element = /^<([A-Za-z_][\w:.-]*)([\s\S]*?)(\/?)>$/.exec(tag);
+        if (!element || closed) throw invalid();
+        const [, name, attributes, selfClosing] = element;
+        const used = new Set<string>();
+        let remaining = attributes;
+        while (remaining.trim()) {
+          const attr = /^\s+([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/.exec(remaining);
+          if (!attr || used.has(attr[1])) throw invalid();
+          used.add(attr[1]);
+          if (/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);)/.test(attr[2] ?? attr[3])) throw invalid();
+          remaining = remaining.slice(attr[0].length);
+        }
+        if (name === 'HealthData') { if (opened || stack.length) throw invalid(); opened = true; }
+        else if (!opened || !stack.length) throw invalid();
+        if (!selfClosing) stack.push(name);
+        else if (name === 'HealthData') closed = true;
+        if ((name === 'Record' || name === 'Workout') && stack[0] === 'HealthData') consume(name, tag);
       }
       cursor = end + 1;
     }
     buffer = buffer.slice(cursor);
   }
   function finish() {
-    if (buffer.trim() || skipUntil || !opened || !closed) throw invalid();
+    if (buffer.trim() || skipUntil || stack.length || !opened || !closed) throw invalid();
     if (!Object.keys(result.sources).length) throw new Error('No supported activity was found in the selected date range. Try a larger range or a different export.');
     return result;
   }
@@ -153,7 +170,7 @@ export function parseHealthSummary(text: string, earliest: string, latest: strin
 export function isHealthSnapshot(value: unknown): value is HealthSnapshot {
   if (!value || typeof value !== 'object') return false;
   const h = value as HealthSnapshot;
-  return typeof h.importedAt === 'string' && typeof h.source === 'string' && !!h.days && typeof h.days === 'object' && Object.entries(h.days).every(([date, day]) => validDay(date) && !!day && typeof day === 'object' && Object.entries(day).every(([key, n]) => ['steps', 'distanceKm', 'activeEnergyKcal'].includes(key) && finite(n) && (key !== 'steps' || Number.isInteger(n)))) && Array.isArray(h.workouts) && h.workouts.every(w => !!w && typeof w.id === 'string' && typeof w.type === 'string' && validDay(w.date) && typeof w.start === 'string' && finite(w.minutes));
+  return typeof h.importedAt === 'string' && Number.isFinite(Date.parse(h.importedAt)) && typeof h.source === 'string' && !!h.days && typeof h.days === 'object' && !Array.isArray(h.days) && Object.entries(h.days).every(([date, day]) => validDay(date) && !!day && typeof day === 'object' && !Array.isArray(day) && Object.keys(day).length > 0 && Object.entries(day).every(([key, n]) => ['steps', 'distanceKm', 'activeEnergyKcal'].includes(key) && finite(n) && (key !== 'steps' || Number.isSafeInteger(n)))) && Array.isArray(h.workouts) && h.workouts.every(w => !!w && typeof w.id === 'string' && typeof w.type === 'string' && validDay(w.date) && typeof w.start === 'string' && finite(w.minutes));
 }
 
 export function mergeHealth(existing: HealthSnapshot | undefined, incoming: HealthSnapshot): HealthSnapshot {

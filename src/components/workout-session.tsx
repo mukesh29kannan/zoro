@@ -3,10 +3,12 @@
 import { useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowLeft, ArrowRight, Check, ChevronRight, Dumbbell, Flame, Info, List, X } from 'lucide-react';
+import { homeExerciseNames } from '@/lib/exercise-names';
 import catalogData from '@/lib/exercise-catalog.json';
+import WorkoutEncouragement from './workout-encouragement';
 import { Draft, Session, SetLog, volume, warmupsFor } from '@/lib/training';
 
-type Guide = { id: string; muscles: string[]; equipment: string; instructions: string[]; images: string[] };
+type Guide = { id: string; muscles: string[]; equipment: string; environments?: string[]; instructions: string[]; images: string[] };
 export const exerciseCatalog: Record<string, Guide> = catalogData;
 
 export function ExercisePhotos({ name, compact = false }: { name: string; compact?: boolean }) {
@@ -22,14 +24,14 @@ export function ExercisePhotos({ name, compact = false }: { name: string; compac
   </div>;
 }
 
-export default function WorkoutSession({ draft: savedDraft, sessions, initialView, onChange, onClose, onFinish }: {
-  draft: Draft; sessions: Session[]; initialView: 'single' | 'all'; onChange: (draft: Draft) => void; onClose: () => void; onFinish: () => void;
+export default function WorkoutSession({ draft: savedDraft, sessions, initialView, onChange, onClose, onFinish, userName }: {
+  draft: Draft; sessions: Session[]; userName?: string; initialView: 'single' | 'all'; onChange: (draft: Draft) => void; onClose: () => void; onFinish: () => void;
 }) {
   // Legacy drafts retain their exact exercises; add preparation without regenerating the session.
-  const draft: Draft = { ...savedDraft, warmups: savedDraft.warmups ?? warmupsFor(savedDraft.name, savedDraft.exercises[0]?.name ?? 'Bench press') };
+  const draft: Draft = { ...savedDraft, warmups: savedDraft.warmups ?? warmupsFor(savedDraft.name, savedDraft.exercises[0]?.name ?? 'Bench press', savedDraft.exercises.every(e => homeExerciseNames.includes(e.name))) };
   const warmups = draft.warmups!;
   const total = warmups.length + draft.exercises.length;
-  const active = Math.min(savedDraft.activeIndex ?? 0, total - 1);
+  const active = Math.max(0, Math.min(savedDraft.activeIndex ?? 0, total - 1));
   const [view, setView] = useState(initialView);
   const [detailTab, setDetailTab] = useState<'log' | 'guide'>('log');
   const [reviewFinish, setReviewFinish] = useState(false);
@@ -66,8 +68,9 @@ export default function WorkoutSession({ draft: savedDraft, sessions, initialVie
     else onFinish();
   }
   return <motion.section initial={{ y: 36, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ type: "spring", stiffness: 330, damping: 32 }} role="dialog" aria-modal="true" aria-labelledby="logger-title" className="modal workout-session">
-    <header className="session-heading"><div><div className="eyebrow">{draft.rotation ? `WEEK ${draft.rotation}` : 'SAVED SESSION'} · UPPER / LOWER × PPL</div><h2 id="logger-title">{draft.name} {draft.name === 'Upper' || draft.name === 'Lower' ? 'body' : 'day'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close and save draft"><X size={20} /></button></header>
+    <header className="session-heading"><div><div className="eyebrow">{draft.rotation ? `WEEK ${draft.rotation}` : 'SAVED SESSION'} · YOUR TRAINING SESSION</div><h2 id="logger-title">{draft.name} {draft.name === 'Upper' || draft.name === 'Lower' ? 'body' : 'day'}</h2></div><button className="icon-button" onClick={onClose} aria-label="Close and save draft"><X size={20} /></button></header>
     <div className="session-view-switch" aria-label="Exercise view"><button aria-pressed={view === 'single'} onClick={() => { setView('single'); setReviewFinish(false); }}><Dumbbell size={16} />One at a time</button><button aria-pressed={view === 'all'} onClick={() => setView('all')}><List size={17} />All exercises <span>{draft.exercises.length}</span></button></div>
+    <WorkoutEncouragement name={userName} completedSets={completedSets} activeIndex={active} />
     <motion.div key={`${active}-${view}`} className="session-scroll" ref={contentRef} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.22 }}>
       {view === 'all' ? <div className="all-exercises">
         <div className="session-overview"><h3>Your complete session</h3><p>{warmups.length} warm-ups · {draft.exercises.length} exercises · {totalSets} working sets</p></div>
