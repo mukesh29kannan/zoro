@@ -2,7 +2,7 @@
 
 A mobile-first Next.js / React / TypeScript fitness tracker with the existing black, rounded iPhone-style surfaces, lime accents, Motion transitions and reduced-motion support. Records stay in the browser; there is no account, backend or telemetry.
 
-## Run and verify
+## Run and verify 
 
 Use Node.js 22 or newer.
 
