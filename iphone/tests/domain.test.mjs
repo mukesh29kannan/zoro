@@ -34,6 +34,12 @@ import {
 } from '../src/lib/health-import';
 import { createUtf8StreamDecoder } from '../src/lib/utf8';
 import { homeExerciseNames } from '../src/lib/exercise-names';
+import {
+  estimateMovementMetrics,
+  last7DayWindows,
+  mergeSensorSteps,
+  stepGoalStreak,
+} from '../src/lib/native-steps';
 
 test('training volume, dates, weekly rotation, and draft snapshots match web rules', () => {
   assert.equal(
@@ -192,4 +198,37 @@ test('Apple Health XML chunked streaming, JSON summary, validation, and merge wo
   const stream = createHealthXmlParser('2026-10-01', '2026-10-29');
   stream.write(sampleXml);
   assert.equal(stream.finish().sources['Téléphone 📱'].days['2026-10-29'].steps, 4200);
+});
+
+test('native iPhone CoreMotion step helpers compute 7-day windows, merge cleanly, and estimate distance/streak', () => {
+  const now = new Date(2026, 10, 10, 14, 30, 0);
+  const windows = last7DayWindows(now);
+  assert.equal(windows.length, 7);
+  assert.equal(windows[0].key, '2026-11-04');
+  assert.equal(windows[6].key, '2026-11-10');
+  assert.equal(windows[6].isToday, true);
+  assert.equal(windows[5].end.getHours(), 23);
+  assert.equal(windows[6].end.getTime(), now.getTime());
+
+  const merged = mergeSensorSteps(
+    { '2026-11-09': 9500, '2026-11-10': 1200 },
+    { '2026-11-09': 8000, '2026-11-10': 3400.8 }
+  );
+  assert.equal(merged.changed, true);
+  assert.equal(merged.steps['2026-11-09'], 9500);
+  assert.equal(merged.steps['2026-11-10'], 3400);
+
+  const unchanged = mergeSensorSteps(merged.steps, { '2026-11-10': 3400 });
+  assert.equal(unchanged.changed, false);
+
+  const metrics = estimateMovementMetrics(10000, { name: 'Alex', heightCm: 175, weightKg: 70 });
+  assert.ok(metrics.distanceKm > 7 && metrics.distanceKm < 8);
+  assert.equal(metrics.activeKcal, 400);
+
+  const streak = stepGoalStreak(
+    { '2026-11-08': 10200, '2026-11-09': 11000, '2026-11-10': 4000 },
+    now,
+    10000
+  );
+  assert.equal(streak, 2);
 });

@@ -1,6 +1,6 @@
 # FORM for iPhone (React Native / Expo)
 
-Native iPhone app for **FORM** with full feature parity with the web application, 100% offline local storage, all 100 exercise guides and 200 bundled demonstration photos, web-compatible backup import/export, Apple Health XML/JSON import, and an automated GitHub Actions unsigned `.ipa` build pipeline.
+Native iPhone app for **FORM** with full workout & library parity with the web application, 100% offline local storage, automatic iPhone Motion & Fitness step tracking (no manual step entry or Apple Health file import needed), all 100 exercise guides and 200 bundled demonstration photos, web-compatible backup import/export, and an automated GitHub Actions unsigned `.ipa` build pipeline.
 
 ## Features
 
@@ -16,9 +16,10 @@ Native iPhone app for **FORM** with full feature parity with the web application
   - Set logging (weight in kg including `0 kg` bodyweight, reps, done checkboxes), previous performance recall, partial finish review, and completion celebration.
   - Pausable personalized motivational encouragement respecting iOS Reduce Motion.
 - **Exercise Library & Insights**: All 100 exercises with 200 bundled local JPEG photos, Home/Gym/All filter, search, muscle & equipment filters, technique instructions, completed-set progress metrics, trend chart, and exercise history table.
-- **Daily Steps & Apple Health Import**:
-  - Circular step goal ring (10,000 steps), 7-day mini bars, and manual step logger.
-  - Local file import for Apple Health `export.xml` (512 KB chunked streaming with progress & cancel) and Apple Shortcuts daily summary `.json`.
+- **Automatic Native iPhone Step Tracking (Apple Fitness Style)**:
+  - Uses Apple's built-in CoreMotion `CMPedometer` (`expo-sensors`) to automatically read the iPhone motion coprocessor's last 7 days of steps on launch/foreground and stream live step updates while the app is open—no manual step logging or Apple Health file export/import needed.
+  - Works on unsigned/sideloaded `.ipa` builds (AltStore, SideStore, Sideloadly, TrollStore) without requiring paid HealthKit entitlements.
+  - Displays circular daily step goal ring (10,000 steps), 7-day mini bars, 7-day steps area chart, 10k goal streak, and estimated distance & active energy.
 - **Backup & Cross-Device Transfer**:
   - 100% compatible with FORM web backups (`form-backup-YYYY-MM-DD.json`, format v1 and legacy `form.v1`).
   - Native iOS Share Sheet export and iOS Files picker import with preview and `form.recovery` rollback protection.

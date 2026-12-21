@@ -146,9 +146,11 @@ const styles = StyleSheet.create({
     transform: [{ scale: 0.96 }],
   },
   scroll: {
+    width: '100%',
     flexGrow: 0,
   },
   content: {
+    width: '100%',
     paddingHorizontal: 20,
     paddingTop: 20,
   },

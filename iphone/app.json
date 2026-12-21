@@ -14,6 +14,14 @@
       "resizeMode": "contain",
       "backgroundColor": "#000000"
     },
+    "plugins": [
+      [
+        "expo-sensors",
+        {
+          "motionPermission": "Allow FORM to automatically track your daily steps and movement activity."
+        }
+      ]
+    ],
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.formfitness.app",
@@ -21,6 +29,7 @@
       "userInterfaceStyle": "dark",
       "backgroundColor": "#000000",
       "infoPlist": {
+        "NSMotionUsageDescription": "Allow FORM to automatically track your daily steps and movement activity.",
         "UIFileSharingEnabled": true,
         "LSSupportsOpeningDocumentsInPlace": true,
         "ITSAppUsesNonExemptEncryption": false

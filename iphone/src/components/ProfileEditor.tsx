@@ -176,6 +176,8 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
           <DataTransfer data={data} onRestore={onRestore} />
         </View>
       ) : null}
+
+      <Text style={styles.credit}>FORM · Created by Mukesh Kannan for free</Text>
     </View>
   );
 
@@ -386,5 +388,12 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  credit: {
+    fontSize: 11,
+    color: '#8f9b83',
+    textAlign: 'center',
+    marginTop: 12,
+    fontWeight: '600',
   },
 });

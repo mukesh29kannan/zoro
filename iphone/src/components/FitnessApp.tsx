@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -14,32 +14,31 @@ import {
   Flame,
   Footprints,
   LayoutDashboard,
-  Plus,
+  RefreshCw,
   SlidersHorizontal,
   Target,
-  TrendingUp,
   Trophy,
   UserRound,
   Zap,
 } from 'lucide-react-native';
 import { useLocalStore } from '../hooks/useLocalStore';
+import { useNativeSteps } from '../hooks/useNativeSteps';
 import { serializeBackup } from '../lib/backup';
-import { mergeHealth, type HealthSnapshot } from '../lib/health-import';
 import { generateId } from '../lib/id';
 import { shareJsonFile, triggerHaptic } from '../lib/native-files';
+import { mergeSensorSteps } from '../lib/native-steps';
 import type { Profile } from '../lib/profile';
 import { activeProgram, type Preferences } from '../lib/programs';
 import { dateKey, plans, volume, weeklyExercises } from '../lib/training';
 import { createSelectedDraft } from '../lib/workout-selection';
-import AppleHealth from './AppleHealth';
 import CelebrationModal from './CelebrationModal';
 import { MiniStepBars, StepRing, TrendAreaChart } from './Charts';
 import DataTransfer from './DataTransfer';
 import { ExerciseDetails, ExerciseGallery } from './ExerciseLibrary';
+import NativeActivityCard from './NativeActivityCard';
 import ProfileEditor from './ProfileEditor';
 import ProgramSetup from './ProgramSetup';
 import SheetModal from './SheetModal';
-import StepsModal from './StepsModal';
 import WorkoutSelection from './WorkoutSelection';
 import WorkoutSession from './WorkoutSession';
 import { colors } from '../theme';
@@ -56,7 +55,7 @@ type TabName = (typeof tabs)[number]['name'];
 
 export default function FitnessApp() {
   const insets = useSafeAreaInsets();
-  const { data, update, restore, reload, ready, error, saving, blocked, protectedRaw } = useLocalStore();
+  const { data, update, updateWith, restore, reload, ready, error, saving, blocked, protectedRaw } = useLocalStore();
 
   const [tab, setTab] = useState<TabName>('Overview');
   const [profileOpen, setProfileOpen] = useState(false);
@@ -66,10 +65,27 @@ export default function FitnessApp() {
   const [selected, setSelected] = useState<number | null>(null);
   const [logging, setLogging] = useState(false);
   const [sessionView, setSessionView] = useState<'single' | 'all'>('single');
-  const [stepsOpen, setStepsOpen] = useState(false);
   const [celebrate, setCelebrate] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
+
+  const handleStepsSynced = useCallback(
+    (incoming: Record<string, number>) => {
+      updateWith(
+        prev => {
+          const { steps, changed } = mergeSensorSteps(prev.steps, incoming);
+          return changed ? { ...prev, steps } : null;
+        },
+        { defer: true }
+      );
+    },
+    [updateWith]
+  );
+
+  const stepSensor = useNativeSteps({
+    enabled: ready && !blocked,
+    onSync: handleStepsSynced,
+  });
 
   const mainScrollRef = useRef<ScrollView>(null);
   const selectionY = useRef<number>(0);
@@ -89,7 +105,6 @@ export default function FitnessApp() {
   useEffect(() => {
     if (blocked) {
       setLogging(false);
-      setStepsOpen(false);
       setCelebrate(false);
     }
   }, [blocked]);
@@ -137,6 +152,8 @@ export default function FitnessApp() {
       steps: data.steps[key] ?? 0,
     };
   });
+
+  const weekStepsTotal = chart.reduce((sum, d) => sum + d.steps, 0);
 
   const badges = [
     { name: 'First rep', detail: 'Complete your first workout', icon: Zap, earned: data.sessions.length >= 1 },
@@ -190,7 +207,6 @@ export default function FitnessApp() {
     if (!ok) return false;
     setSelected(null);
     setLogging(false);
-    setStepsOpen(false);
     setCelebrate(false);
     setViewExercise(null);
     setPlanOpen(false);
@@ -198,16 +214,6 @@ export default function FitnessApp() {
     setBackupOpen(false);
     setTab('Overview');
     return true;
-  }
-
-  function importHealth(incoming: HealthSnapshot, importSteps: boolean): boolean {
-    const nextSteps = { ...data.steps };
-    if (importSteps) {
-      for (const [date, day] of Object.entries(incoming.days)) {
-        if (day.steps !== undefined) nextSteps[date] = day.steps;
-      }
-    }
-    return update({ ...data, steps: nextSteps, health: mergeHealth(data.health, incoming) });
   }
 
   async function exportData() {
@@ -534,12 +540,15 @@ export default function FitnessApp() {
                   <Text style={styles.cardTopTitle}>Daily movement</Text>
                 </View>
                 <Pressable
-                  style={[styles.iconBtn, !canEdit && styles.disabled]}
-                  disabled={!canEdit}
-                  accessibilityLabel="Log steps"
-                  onPress={() => setStepsOpen(true)}
+                  style={[styles.iconBtn, stepSensor.syncing && styles.disabled]}
+                  disabled={stepSensor.syncing}
+                  accessibilityLabel="Sync iPhone step count"
+                  onPress={() => {
+                    triggerHaptic('light');
+                    void stepSensor.syncNow();
+                  }}
                 >
-                  <Plus size={19} color={colors.text} />
+                  <RefreshCw size={17} color={colors.lime} />
                 </Pressable>
               </View>
 
@@ -553,7 +562,13 @@ export default function FitnessApp() {
                     </Text>
                   </View>
                   <MiniStepBars data={chart} />
-                  <Text style={styles.manualNote}>Manual or imported · Tap + to update</Text>
+                  <Text style={styles.manualNote}>
+                    {stepSensor.status === 'tracking'
+                      ? 'Auto-tracked via iPhone Motion & Fitness'
+                      : stepSensor.status === 'denied'
+                        ? 'Motion access needed · see Activity card'
+                        : 'Automatic on iPhone motion sensor'}
+                  </Text>
                 </View>
               </View>
             </View>
@@ -600,7 +615,17 @@ export default function FitnessApp() {
         ) : null}
 
         {tab === 'Overview' || tab === 'Activity' ? (
-          <AppleHealth health={data.health} ready={canEdit} onImport={importHealth} />
+          <NativeActivityCard
+            todaySteps={steps}
+            stepsByDate={data.steps}
+            weekStepsTotal={weekStepsTotal}
+            profile={data.profile}
+            status={stepSensor.status}
+            syncing={stepSensor.syncing}
+            lastSyncedAt={stepSensor.lastSyncedAt}
+            onSyncNow={() => void stepSensor.syncNow()}
+            onRequestAccess={() => void stepSensor.requestAccess()}
+          />
         ) : null}
 
         {tab === 'Overview' || tab === 'Activity' || tab === 'Training' ? (
@@ -614,7 +639,7 @@ export default function FitnessApp() {
                   </Text>
                   <Text style={styles.muted}>
                     {tab === 'Activity'
-                      ? 'Daily steps · manual entries & imports'
+                      ? 'Daily steps · tracked automatically on iPhone'
                       : 'Training volume · last 7 days'}
                   </Text>
                 </View>
@@ -635,17 +660,6 @@ export default function FitnessApp() {
                 <Text style={styles.chartNote}>
                   Your story starts with one workout. Log it to see your progress.
                 </Text>
-              ) : null}
-
-              {tab === 'Activity' ? (
-                <Pressable
-                  style={[styles.textBtn, !canEdit && styles.disabled]}
-                  disabled={!canEdit}
-                  onPress={() => setStepsOpen(true)}
-                >
-                  <Text style={styles.textBtnLabel}>Log daily steps</Text>
-                  <Plus size={15} color={colors.lime} />
-                </Pressable>
               ) : null}
             </View>
 
@@ -771,8 +785,11 @@ export default function FitnessApp() {
 
         {/* Footer */}
         <View style={styles.footer}>
-          <Text style={styles.footerBrand}>form®</Text>
-          <Text style={styles.footerText}>Built by you. One rep at a time.</Text>
+          <View style={styles.footerTopRow}>
+            <Text style={styles.footerBrand}>form®</Text>
+            <Text style={styles.footerText}>Built by you. One rep at a time.</Text>
+          </View>
+          <Text style={styles.footerCredit}>Created by Mukesh Kannan for free</Text>
         </View>
       </ScrollView>
 
@@ -840,17 +857,6 @@ export default function FitnessApp() {
           onFinish={finishWorkout}
         />
       ) : null}
-
-      <StepsModal
-        visible={stepsOpen}
-        today={today}
-        stepsByDate={data.steps}
-        onClose={() => setStepsOpen(false)}
-        onSave={(stepDate, count) => {
-          update({ ...data, steps: { ...data.steps, [stepDate]: count } });
-          setStepsOpen(false);
-        }}
-      />
 
       <CelebrationModal
         visible={celebrate}
@@ -1455,11 +1461,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   footer: {
+    gap: 5,
+    paddingTop: 12,
+    paddingBottom: 6,
+  },
+  footerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingTop: 12,
-    paddingBottom: 6,
   },
   footerBrand: {
     fontSize: 18,
@@ -1470,6 +1479,11 @@ const styles = StyleSheet.create({
   footerText: {
     fontSize: 10,
     color: '#6c7565',
+  },
+  footerCredit: {
+    fontSize: 11,
+    color: '#8f9b83',
+    fontWeight: '600',
   },
   mobileNav: {
     position: 'absolute',

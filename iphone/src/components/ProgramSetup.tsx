@@ -175,7 +175,9 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
             </Pressable>
           ) : null}
 
-          <Text style={styles.smallMuted}>Everything stays on your iPhone. No account needed.</Text>
+          <Text style={styles.smallMuted}>
+            Created by Mukesh Kannan for free · Everything stays on your iPhone. No account needed.
+          </Text>
           <View style={styles.dividerTop}>
             <DataTransfer data={data} onRestore={onRestore} />
           </View>

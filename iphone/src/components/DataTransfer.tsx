@@ -93,7 +93,7 @@ export default function DataTransfer({ data, onRestore, onExport, protectedRaw }
 
       <Text style={styles.muted}>
         Export on this iPhone, save or share the JSON file, then import it on another device or the FORM website. Your
-        profile, split, custom routines, steps, Health imports and unfinished session travel together.
+        profile, split, custom routines, auto-tracked steps and unfinished session travel together.
       </Text>
 
       <View style={styles.actionsRow}>

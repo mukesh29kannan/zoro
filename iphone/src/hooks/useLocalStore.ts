@@ -182,5 +182,15 @@ export function useLocalStore() {
     [accept]
   );
 
-  return { data, update, restore, reload, ready, error, saving, blocked, protectedRaw };
+  const updateWith = useCallback(
+    (mutator: (prev: Store) => Store | null, options?: { defer?: boolean }): boolean => {
+      if (!ready || locked.current) return false;
+      const next = mutator(current.current);
+      if (!next) return true;
+      return update(next, options);
+    },
+    [ready, update]
+  );
+
+  return { data, update, updateWith, restore, reload, ready, error, saving, blocked, protectedRaw };
 }
