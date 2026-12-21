@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -14,7 +14,10 @@ import {
   Flame,
   Footprints,
   LayoutDashboard,
+  Pencil,
   RefreshCw,
+  Settings,
+  Share2,
   SlidersHorizontal,
   Target,
   Trophy,
@@ -29,15 +32,30 @@ import { shareJsonFile, triggerHaptic } from '../lib/native-files';
 import { mergeSensorSteps } from '../lib/native-steps';
 import type { Profile } from '../lib/profile';
 import { activeProgram, type Preferences } from '../lib/programs';
-import { dateKey, plans, volume, weeklyExercises } from '../lib/training';
+import { allPersonalRecords, detectSessionPRs, type SessionPRBadge } from '../lib/records';
+import { syncTrainingReminders } from '../lib/reminders';
+import { dateKey, plans, upsertBodyWeight, volume, weeklyExercises, type Session } from '../lib/training';
+import {
+  formatVolume,
+  formatVolumeNumber,
+  formatWeight,
+  kgToDisplay,
+  resolveSettings,
+  type AppSettings,
+} from '../lib/units';
 import { createSelectedDraft } from '../lib/workout-selection';
+import BodyWeightCard from './BodyWeightCard';
 import CelebrationModal from './CelebrationModal';
 import { MiniStepBars, StepRing, TrendAreaChart } from './Charts';
+import ConsistencyHeatmap from './ConsistencyHeatmap';
 import DataTransfer from './DataTransfer';
 import { ExerciseDetails, ExerciseGallery } from './ExerciseLibrary';
 import NativeActivityCard from './NativeActivityCard';
 import ProfileEditor from './ProfileEditor';
 import ProgramSetup from './ProgramSetup';
+import SessionEditorModal from './SessionEditorModal';
+import SettingsModal from './SettingsModal';
+import ShareWorkoutCard3D from './ShareWorkoutCard3D';
 import SheetModal from './SheetModal';
 import WorkoutSelection from './WorkoutSelection';
 import WorkoutSession from './WorkoutSession';
@@ -61,20 +79,33 @@ export default function FitnessApp() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [viewExercise, setViewExercise] = useState<string | null>(null);
+  const [editingSession, setEditingSession] = useState<Session | null>(null);
+  const [shareTarget, setShareTarget] = useState<{ session: Session; prs: SessionPRBadge[] } | null>(null);
+  const [celebrationState, setCelebrationState] = useState<{ session: Session; prs: SessionPRBadge[] } | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [logging, setLogging] = useState(false);
   const [sessionView, setSessionView] = useState<'single' | 'all'>('single');
-  const [celebrate, setCelebrate] = useState(false);
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [now, setNow] = useState<Date>(() => new Date());
+
+  const mainScrollRef = useRef<ScrollView>(null);
+  const selectionY = useRef<number>(0);
+
+  const settings = useMemo(() => resolveSettings(data.settings), [data.settings]);
+  const unit = settings.weightUnit;
+  const stepGoal = settings.stepGoal;
+
+  const today = dateKey(now);
+  const steps = data.steps[today] ?? 0;
 
   const handleStepsSynced = useCallback(
     (incoming: Record<string, number>) => {
       updateWith(
         prev => {
-          const { steps, changed } = mergeSensorSteps(prev.steps, incoming);
-          return changed ? { ...prev, steps } : null;
+          const { steps: merged, changed } = mergeSensorSteps(prev.steps, incoming);
+          return changed ? { ...prev, steps: merged } : null;
         },
         { defer: true }
       );
@@ -82,17 +113,11 @@ export default function FitnessApp() {
     [updateWith]
   );
 
-  const today = dateKey(now);
-  const steps = data.steps[today] ?? 0;
-
   const stepSensor = useNativeSteps({
     enabled: ready && !blocked,
     todaySavedSteps: steps,
     onSync: handleStepsSynced,
   });
-
-  const mainScrollRef = useRef<ScrollView>(null);
-  const selectionY = useRef<number>(0);
 
   useEffect(() => {
     const refresh = () => setNow(new Date());
@@ -109,7 +134,9 @@ export default function FitnessApp() {
   useEffect(() => {
     if (blocked) {
       setLogging(false);
-      setCelebrate(false);
+      setCelebrationState(null);
+      setEditingSession(null);
+      setShareTarget(null);
     }
   }, [blocked]);
 
@@ -143,6 +170,7 @@ export default function FitnessApp() {
   const weekSessions = data.sessions.filter(s => s.date >= weekStartKey && s.date <= today).length;
   const totalVolume = data.sessions.reduce((n, s) => n + volume(s), 0);
   const last = [...data.sessions].reverse().find(s => s.name === workout);
+  const prWall = useMemo(() => allPersonalRecords(data.sessions), [data.sessions]);
 
   const chart = Array.from({ length: 7 }, (_, i) => {
     const d = new Date(now);
@@ -161,12 +189,17 @@ export default function FitnessApp() {
     { name: 'First rep', detail: 'Complete your first workout', icon: Zap, earned: data.sessions.length >= 1 },
     {
       name: 'In your stride',
-      detail: 'Reach 10,000 steps in a day',
+      detail: `Reach ${stepGoal.toLocaleString()} steps in a day`,
       icon: Footprints,
-      earned: Object.values(data.steps).some(s => s >= 10000),
+      earned: Object.values(data.steps).some(s => s >= stepGoal),
     },
     { name: 'Consistency club', detail: 'Complete 5 workouts', icon: Flame, earned: data.sessions.length >= 5 },
-    { name: 'Heavy hitter', detail: 'Lift 10,000 kg total volume', icon: Trophy, earned: totalVolume >= 10000 },
+    {
+      name: 'Heavy hitter',
+      detail: `Lift ${formatVolume(10000, unit)} total volume`,
+      icon: Trophy,
+      earned: totalVolume >= 10000,
+    },
   ];
 
   function scrollToSelection(view: 'single' | 'all' = 'single') {
@@ -180,10 +213,9 @@ export default function FitnessApp() {
 
   function proceedWorkout(exercises: string[]) {
     if (blocked) return;
-    update({
-      ...data,
-      draft: createSelectedDraft(workout, exercises, data.sessions, new Date(), program.id !== 'hybrid'),
-    });
+    const draft = createSelectedDraft(workout, exercises, data.sessions, new Date(), program.id !== 'hybrid');
+    draft.startedAt = new Date().toISOString();
+    update({ ...data, draft });
     setLogging(true);
   }
 
@@ -193,7 +225,11 @@ export default function FitnessApp() {
 
   function saveProfile(profile: Profile) {
     if (blocked) return;
-    update({ ...data, profile });
+    const nextLog =
+      profile.weightKg !== undefined
+        ? upsertBodyWeight(data.bodyWeightLog, dateKey(), profile.weightKg)
+        : data.bodyWeightLog;
+    update({ ...data, profile, ...(nextLog ? { bodyWeightLog: nextLog } : {}) });
     setProfileOpen(false);
   }
 
@@ -202,6 +238,15 @@ export default function FitnessApp() {
     update({ ...data, preferences });
     setSelected(null);
     setPlanOpen(false);
+    if (settings.reminders?.enabled) {
+      const nextProgram = activeProgram(preferences);
+      void syncTrainingReminders(nextProgram, settings.reminders, data.profile?.name);
+    }
+  }
+
+  function saveSettings(nextSettings: AppSettings) {
+    if (blocked) return;
+    update({ ...data, settings: nextSettings });
   }
 
   async function restoreBackup(next: typeof data): Promise<boolean> {
@@ -209,11 +254,14 @@ export default function FitnessApp() {
     if (!ok) return false;
     setSelected(null);
     setLogging(false);
-    setCelebrate(false);
+    setCelebrationState(null);
+    setEditingSession(null);
+    setShareTarget(null);
     setViewExercise(null);
     setPlanOpen(false);
     setProfileOpen(false);
     setBackupOpen(false);
+    setSettingsOpen(false);
     setTab('Overview');
     return true;
   }
@@ -225,26 +273,89 @@ export default function FitnessApp() {
   function finishWorkout() {
     if (!data.draft || blocked) return;
     const exercises = data.draft.exercises
-      .map(e => ({ ...e, sets: e.sets.filter(s => s.done) }))
+      .map(e => ({
+        ...e,
+        note: e.note?.trim() || undefined,
+        sets: e.sets.filter(s => s.done),
+      }))
       .filter(e => e.sets.length);
     if (!exercises.length) return;
+
+    const startedMs = data.draft.startedAt ? Date.parse(data.draft.startedAt) : NaN;
+    const durationMinutes = Number.isFinite(startedMs)
+      ? Math.max(1, Math.min(1440, Math.round((Date.now() - startedMs) / 60000)))
+      : undefined;
+
+    const newSession: Session = {
+      id: generateId(),
+      date: dateKey(),
+      name: data.draft.name,
+      exercises,
+      warmups: data.draft.warmups,
+      rotation: data.draft.rotation,
+      ...(data.draft.note?.trim() ? { note: data.draft.note.trim() } : {}),
+      ...(durationMinutes !== undefined ? { durationMinutes } : {}),
+    };
+
+    const nextNotes = { ...(data.exerciseNotes ?? {}) };
+    for (const ex of exercises) {
+      if (ex.note) nextNotes[ex.name] = ex.note;
+    }
+
+    const prs = detectSessionPRs(newSession, data.sessions);
     const persisted = update({
       ...data,
-      sessions: [
-        ...data.sessions,
-        {
-          id: generateId(),
-          date: dateKey(),
-          name: data.draft.name,
-          exercises,
-          warmups: data.draft.warmups,
-          rotation: data.draft.rotation,
-        },
-      ],
+      sessions: [...data.sessions, newSession],
       draft: null,
+      ...(Object.keys(nextNotes).length > 0 ? { exerciseNotes: nextNotes } : {}),
     });
     setLogging(false);
-    setCelebrate(persisted);
+    if (persisted) {
+      setCelebrationState({ session: newSession, prs });
+    }
+  }
+
+  function saveEditedSession(updated: Session) {
+    if (blocked) return;
+    const nextNotes = { ...(data.exerciseNotes ?? {}) };
+    for (const ex of updated.exercises) {
+      if (ex.note) nextNotes[ex.name] = ex.note;
+    }
+    update({
+      ...data,
+      sessions: data.sessions.map(s => (s.id === updated.id ? updated : s)),
+      ...(Object.keys(nextNotes).length > 0 ? { exerciseNotes: nextNotes } : {}),
+    });
+    setEditingSession(null);
+  }
+
+  function deleteSession(sessionId: string) {
+    if (blocked) return;
+    update({
+      ...data,
+      sessions: data.sessions.filter(s => s.id !== sessionId),
+    });
+    setEditingSession(null);
+    if (expandedSessionId === sessionId) setExpandedSessionId(null);
+  }
+
+  function logBodyWeight(date: string, weightKg: number) {
+    if (blocked) return;
+    const nextLog = upsertBodyWeight(data.bodyWeightLog, date, weightKg);
+    const nextProfile = data.profile ? { ...data.profile, weightKg } : undefined;
+    update({
+      ...data,
+      bodyWeightLog: nextLog,
+      ...(nextProfile ? { profile: nextProfile } : {}),
+    });
+  }
+
+  function deleteBodyWeight(date: string) {
+    if (blocked) return;
+    update({
+      ...data,
+      bodyWeightLog: (data.bodyWeightLog ?? []).filter(e => e.date !== date),
+    });
   }
 
   if (!ready) {
@@ -304,7 +415,7 @@ export default function FitnessApp() {
           ? 'Every step is a step in the right direction.'
           : tab === 'Library'
             ? 'Explore the gallery. Learn the technique. Follow your progress.'
-            : 'Celebrate the small wins that build something bigger.';
+            : 'Celebrate the small wins and personal records that build something bigger.';
 
   return (
     <View style={styles.root}>
@@ -322,7 +433,7 @@ export default function FitnessApp() {
             accessibilityLabel="Backup and transfer data"
             onPress={() => setBackupOpen(true)}
           >
-            <ArrowDownToLine size={18} color={colors.text} />
+            <ArrowDownToLine size={17} color={colors.text} />
           </Pressable>
           <Pressable
             style={[styles.iconBtn, blocked && styles.disabled]}
@@ -330,7 +441,15 @@ export default function FitnessApp() {
             accessibilityLabel="Change training split"
             onPress={() => setPlanOpen(true)}
           >
-            <SlidersHorizontal size={18} color={colors.text} />
+            <SlidersHorizontal size={17} color={colors.text} />
+          </Pressable>
+          <Pressable
+            style={[styles.iconBtn, !canEdit && styles.disabled]}
+            disabled={!canEdit}
+            accessibilityLabel="Preferences and reminders"
+            onPress={() => setSettingsOpen(true)}
+          >
+            <Settings size={17} color={colors.text} />
           </Pressable>
           <Pressable
             style={[styles.iconBtn, !canEdit && styles.disabled]}
@@ -338,7 +457,7 @@ export default function FitnessApp() {
             accessibilityLabel="Your profile"
             onPress={() => setProfileOpen(true)}
           >
-            <UserRound size={18} color={colors.text} />
+            <UserRound size={17} color={colors.text} />
           </Pressable>
         </View>
       </View>
@@ -544,7 +663,7 @@ export default function FitnessApp() {
                 <Pressable
                   style={[styles.iconBtn, stepSensor.syncing && styles.disabled]}
                   disabled={stepSensor.syncing}
-                  accessibilityLabel="Sync iPhone step count"
+                  accessibilityLabel="Sync step count"
                   onPress={() => {
                     triggerHaptic('light');
                     void stepSensor.syncNow();
@@ -555,19 +674,21 @@ export default function FitnessApp() {
               </View>
 
               <View style={styles.stepsBody}>
-                <StepRing steps={steps} size={148} />
+                <StepRing steps={steps} goal={stepGoal} size={148} />
                 <View style={styles.stepsRight}>
                   <View style={styles.stepsCaptionRow}>
                     <View style={styles.liveDot} />
                     <Text style={styles.stepsCaption}>
-                      {steps >= 10000 ? 'Daily goal. Done and dusted.' : 'A little movement goes a long way.'}
+                      {steps >= stepGoal ? 'Daily goal. Done and dusted.' : 'A little movement goes a long way.'}
                     </Text>
                   </View>
-                  <MiniStepBars data={chart} />
+                  <MiniStepBars data={chart} goal={stepGoal} />
                   <Text style={styles.manualNote}>
                     {stepSensor.status === 'tracking'
                       ? Platform.OS === 'android'
-                        ? 'Auto-tracked via Android step sensor'
+                        ? stepSensor.healthConnectStatus === 'connected'
+                          ? 'Auto-synced via Health Connect + sensor'
+                          : 'Auto-tracked via Android step sensor'
                         : 'Auto-tracked via iPhone Motion & Fitness'
                       : stepSensor.status === 'denied'
                         ? 'Activity access needed · see Activity card'
@@ -604,8 +725,8 @@ export default function FitnessApp() {
               />
               <StatCard
                 label="TOTAL VOLUME"
-                value={totalVolume.toLocaleString()}
-                suffix="kg"
+                value={formatVolumeNumber(totalVolume, unit)}
+                suffix={unit}
                 note="Every rep counts"
               />
               <StatCard
@@ -623,12 +744,30 @@ export default function FitnessApp() {
             todaySteps={steps}
             stepsByDate={data.steps}
             weekStepsTotal={weekStepsTotal}
+            stepGoal={stepGoal}
             profile={data.profile}
             status={stepSensor.status}
+            healthConnectStatus={stepSensor.healthConnectStatus}
             syncing={stepSensor.syncing}
             lastSyncedAt={stepSensor.lastSyncedAt}
             onSyncNow={() => void stepSensor.syncNow()}
             onRequestAccess={() => void stepSensor.requestAccess()}
+            onConnectHealthConnect={() => void stepSensor.connectHealthConnect()}
+            onOpenHealthConnectSettings={stepSensor.openHealthConnectSettings}
+          />
+        ) : null}
+
+        {tab === 'Overview' || tab === 'Activity' || tab === 'Achievements' ? (
+          <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
+        ) : null}
+
+        {tab === 'Activity' ? (
+          <BodyWeightCard
+            entries={data.bodyWeightLog ?? []}
+            profileWeightKg={data.profile?.weightKg}
+            unit={unit}
+            onLog={logBodyWeight}
+            onDelete={deleteBodyWeight}
           />
         ) : null}
 
@@ -655,9 +794,9 @@ export default function FitnessApp() {
               <TrendAreaChart
                 data={chart.map(d => ({
                   label: d.day,
-                  value: tab === 'Activity' ? d.steps : d.volume,
+                  value: tab === 'Activity' ? d.steps : Math.round(kgToDisplay(d.volume, unit)),
                 }))}
-                unit={tab === 'Activity' ? 'steps' : 'kg'}
+                unit={tab === 'Activity' ? 'steps' : unit}
               />
 
               {data.sessions.length === 0 && tab !== 'Activity' ? (
@@ -672,7 +811,7 @@ export default function FitnessApp() {
               <View style={styles.sectionHeader}>
                 <View style={styles.flex1}>
                   <Text style={styles.panelTitle}>Recent sessions</Text>
-                  <Text style={styles.muted}>Your effort, on the record.</Text>
+                  <Text style={styles.muted}>Tap any session to inspect, edit, or share in 3D.</Text>
                 </View>
                 <Activity size={19} color="#859279" />
               </View>
@@ -684,6 +823,7 @@ export default function FitnessApp() {
                     .slice(0, tab === 'Training' ? 20 : 3)
                     .map(s => {
                       const isOpen = expandedSessionId === s.id;
+                      const priorSessions = data.sessions.filter(p => p.id !== s.id && p.date <= s.date);
                       return (
                         <View key={s.id} style={styles.sessionWrap}>
                           <Pressable
@@ -697,9 +837,10 @@ export default function FitnessApp() {
                               <Text style={styles.sessionName}>{s.name}</Text>
                               <Text style={styles.sessionMeta}>
                                 {s.date} · {s.exercises.length} exercises
+                                {s.durationMinutes ? ` · ${s.durationMinutes}m` : ''}
                               </Text>
                             </View>
-                            <Text style={styles.sessionVol}>{volume(s).toLocaleString()} kg</Text>
+                            <Text style={styles.sessionVol}>{formatVolume(volume(s), unit)}</Text>
                             {isOpen ? (
                               <ChevronUp size={15} color={colors.muted} />
                             ) : (
@@ -709,6 +850,7 @@ export default function FitnessApp() {
 
                           {isOpen ? (
                             <View style={styles.sessionDetails}>
+                              {s.note ? <Text style={styles.sessionNoteText}>“{s.note}”</Text> : null}
                               {s.exercises.map(e => (
                                 <View key={e.name} style={styles.sessionExRow}>
                                   <Pressable
@@ -719,10 +861,38 @@ export default function FitnessApp() {
                                     <ChevronRight size={13} color={colors.lime} />
                                   </Pressable>
                                   <Text style={styles.sessionSets}>
-                                    {e.sets.map(st => `${st.weight} kg × ${st.reps}`).join(' · ')}
+                                    {e.sets
+                                      .map(
+                                        st =>
+                                          `${formatWeight(st.weight, unit)} × ${st.reps}${
+                                            st.tag === 'drop' ? ' (D)' : st.tag === 'failure' ? ' (F)' : ''
+                                          }`
+                                      )
+                                      .join(' · ')}
                                   </Text>
+                                  {e.note ? <Text style={styles.exNoteText}>Note: {e.note}</Text> : null}
                                 </View>
                               ))}
+
+                              <View style={styles.sessionActionsRow}>
+                                <Pressable
+                                  style={styles.sessionActionBtn}
+                                  disabled={!canEdit}
+                                  onPress={() => setEditingSession(s)}
+                                >
+                                  <Pencil size={13} color={colors.textSoft} />
+                                  <Text style={styles.sessionActionText}>Edit / Delete</Text>
+                                </Pressable>
+                                <Pressable
+                                  style={styles.sessionShareBtn}
+                                  onPress={() =>
+                                    setShareTarget({ session: s, prs: detectSessionPRs(s, priorSessions) })
+                                  }
+                                >
+                                  <Share2 size={13} color={colors.lime} />
+                                  <Text style={styles.sessionShareText}>Share 3D Card</Text>
+                                </Pressable>
+                              </View>
                             </View>
                           ) : null}
                         </View>
@@ -748,6 +918,38 @@ export default function FitnessApp() {
               )}
             </View>
           </>
+        ) : null}
+
+        {tab === 'Achievements' && prWall.length > 0 ? (
+          <View style={styles.panel}>
+            <View style={styles.sectionHeader}>
+              <View style={styles.flex1}>
+                <Text style={styles.panelTitle}>Personal records & Est. 1RM</Text>
+                <Text style={styles.muted}>Top lifts ranked by Epley estimated 1-rep max.</Text>
+              </View>
+              <Trophy size={19} color={colors.lime} />
+            </View>
+            <View style={styles.prWallList}>
+              {prWall.slice(0, 12).map(rec => (
+                <Pressable
+                  key={rec.name}
+                  style={styles.prWallRow}
+                  onPress={() => setViewExercise(rec.name)}
+                >
+                  <View style={styles.flex1}>
+                    <Text style={styles.prWallName}>{rec.name}</Text>
+                    <Text style={styles.prWallMeta}>
+                      Best: {formatWeight(rec.bestWeightKg, unit)} × {rec.bestWeightReps} · {rec.bestWeightDate}
+                    </Text>
+                  </View>
+                  <View style={styles.prWallBadge}>
+                    <Text style={styles.prWall1RM}>{formatWeight(rec.best1RMKg, unit)}</Text>
+                    <Text style={styles.prWall1RMLabel}>EST 1RM</Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+          </View>
         ) : null}
 
         {tab === 'Achievements' || tab === 'Overview' ? (
@@ -847,7 +1049,29 @@ export default function FitnessApp() {
         />
       </SheetModal>
 
-      <ExerciseDetails name={viewExercise} sessions={data.sessions} onClose={() => setViewExercise(null)} />
+      <SettingsModal
+        visible={settingsOpen}
+        settings={settings}
+        program={program}
+        userName={data.profile?.name}
+        onClose={() => setSettingsOpen(false)}
+        onSave={saveSettings}
+      />
+
+      <ExerciseDetails
+        name={viewExercise}
+        sessions={data.sessions}
+        unit={unit}
+        onClose={() => setViewExercise(null)}
+      />
+
+      <SessionEditorModal
+        session={editingSession}
+        unit={unit}
+        onClose={() => setEditingSession(null)}
+        onSave={saveEditedSession}
+        onDelete={deleteSession}
+      />
 
       {data.draft ? (
         <WorkoutSession
@@ -855,6 +1079,8 @@ export default function FitnessApp() {
           draft={data.draft}
           sessions={data.sessions}
           userName={data.profile?.name}
+          settings={settings}
+          exerciseNotes={data.exerciseNotes}
           initialView={sessionView}
           onChange={draft => update({ ...data, draft }, { defer: true })}
           onClose={() => setLogging(false)}
@@ -863,10 +1089,30 @@ export default function FitnessApp() {
       ) : null}
 
       <CelebrationModal
-        visible={celebrate}
+        visible={celebrationState !== null}
         userName={data.profile?.name}
         sessionCount={data.sessions.length}
-        onClose={() => setCelebrate(false)}
+        prs={celebrationState?.prs ?? []}
+        unit={unit}
+        onShare3D={
+          celebrationState
+            ? () => {
+                const target = celebrationState;
+                setCelebrationState(null);
+                setShareTarget(target);
+              }
+            : undefined
+        }
+        onClose={() => setCelebrationState(null)}
+      />
+
+      <ShareWorkoutCard3D
+        visible={shareTarget !== null}
+        session={shareTarget?.session ?? null}
+        prs={shareTarget?.prs ?? []}
+        userName={data.profile?.name}
+        unit={unit}
+        onClose={() => setShareTarget(null)}
       />
     </View>
   );
@@ -953,12 +1199,12 @@ const styles = StyleSheet.create({
   topbarActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
   },
   iconBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 39,
+    height: 39,
+    borderRadius: 20,
     backgroundColor: 'rgba(255,255,255,0.06)',
     borderWidth: 1,
     borderColor: colors.borderStrong,
@@ -1361,8 +1607,13 @@ const styles = StyleSheet.create({
   },
   sessionDetails: {
     paddingTop: 10,
-    paddingLeft: 49,
+    paddingLeft: 12,
     gap: 8,
+  },
+  sessionNoteText: {
+    fontSize: 12,
+    color: '#c7d4b8',
+    fontStyle: 'italic',
   },
   sessionExRow: {
     gap: 2,
@@ -1383,6 +1634,49 @@ const styles = StyleSheet.create({
     color: colors.muted,
     lineHeight: 17,
   },
+  exNoteText: {
+    fontSize: 11,
+    color: '#a9b59e',
+  },
+  sessionActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 6,
+  },
+  sessionActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 38,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  sessionActionText: {
+    fontSize: 12,
+    color: colors.textSoft,
+    fontWeight: '600',
+  },
+  sessionShareBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 38,
+    borderRadius: 11,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  sessionShareText: {
+    fontSize: 12,
+    color: colors.lime,
+    fontWeight: '700',
+  },
   emptyHistory: {
     alignItems: 'center',
     paddingVertical: 22,
@@ -1398,6 +1692,50 @@ const styles = StyleSheet.create({
     color: colors.muted,
     textAlign: 'center',
     lineHeight: 19,
+  },
+  prWallList: {
+    gap: 6,
+    marginTop: 4,
+  },
+  prWallRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
+  prWallName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  prWallMeta: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  prWallBadge: {
+    alignItems: 'flex-end',
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+    borderRadius: 11,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  prWall1RM: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.lime,
+    fontVariant: ['tabular-nums'],
+  },
+  prWall1RMLabel: {
+    fontSize: 7.5,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    color: '#b4c89e',
   },
   achievementSection: {
     gap: 12,

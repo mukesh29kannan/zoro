@@ -3,16 +3,21 @@
   "compilerOptions": {
     "strict": true,
     "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "noEmit": true
   },
   "include": [
     "**/*.ts",
-    "**/*.tsx"
+    "**/*.tsx",
+    "../packages/form-core/**/*.ts"
   ],
   "exclude": [
     "node_modules",
     "ios",
-    "dist"
+    "android",
+    "dist",
+    "dist-ios",
+    "dist-android"
   ]
 }

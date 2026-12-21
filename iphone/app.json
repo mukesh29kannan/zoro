@@ -20,6 +20,15 @@
         {
           "motionPermission": "Allow FORM to automatically track your daily steps and movement activity."
         }
+      ],
+      "react-native-health-connect",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
       ]
     ],
     "ios": {
@@ -46,7 +55,9 @@
         "backgroundColor": "#101211"
       },
       "permissions": [
-        "android.permission.ACTIVITY_RECOGNITION"
+        "android.permission.ACTIVITY_RECOGNITION",
+        "android.permission.health.READ_STEPS",
+        "android.permission.POST_NOTIFICATIONS"
       ]
     }
   }

@@ -23,8 +23,6 @@ async function copyDir(src, dest) {
 async function main() {
   const catalogSrc = path.join(webRoot, 'src', 'lib', 'exercise-catalog.json');
   const catalogDest = path.join(iphoneRoot, 'src', 'lib', 'exercise-catalog.json');
-  const namesSrc = path.join(webRoot, 'src', 'lib', 'exercise-names.ts');
-  const namesDest = path.join(iphoneRoot, 'src', 'lib', 'exercise-names.ts');
   const exercisesSrc = path.join(webRoot, 'public', 'exercises');
   const exercisesDest = path.join(iphoneRoot, 'assets', 'exercises');
   const iconSrc = path.join(webRoot, 'public', 'icons', 'form-master.png');
@@ -34,7 +32,6 @@ async function main() {
   await fs.mkdir(path.join(iphoneRoot, 'assets'), { recursive: true });
 
   await fs.copyFile(catalogSrc, catalogDest);
-  await fs.copyFile(namesSrc, namesDest);
   await fs.copyFile(iconSrc, iconDest);
   await copyDir(exercisesSrc, exercisesDest);
 

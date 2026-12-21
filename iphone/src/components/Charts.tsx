@@ -55,12 +55,12 @@ export function StepRing({ steps, goal = 10000, size = 152 }: { steps: number; g
   );
 }
 
-export function MiniStepBars({ data }: { data: { day: string; steps: number }[] }) {
+export function MiniStepBars({ data, goal = 10000 }: { data: { day: string; steps: number }[]; goal?: number }) {
   return (
     <View style={styles.miniBars}>
       {data.map((d, i) => {
         const isLast = i === data.length - 1;
-        const height = Math.max(5, Math.min(d.steps / 10000, 1) * 44);
+        const height = Math.max(5, Math.min(d.steps / Math.max(1, goal), 1) * 44);
         return (
           <View key={`${d.day}-${i}`} style={styles.miniBarCol}>
             <View style={[styles.miniBar, { height, backgroundColor: isLast ? colors.lime : '#647f44' }]} />

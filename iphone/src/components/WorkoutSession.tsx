@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Linking,
@@ -12,13 +12,40 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Dumbbell, Flame, Info, List, X } from 'lucide-react-native';
+import { useKeepAwake } from 'expo-keep-awake';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Calculator,
+  Check,
+  ChevronRight,
+  Dumbbell,
+  Flame,
+  Info,
+  List,
+  Plus,
+  StickyNote,
+  Trash2,
+  Trophy,
+  X,
+} from 'lucide-react-native';
 import { exerciseCatalog } from '../lib/exercise-catalog';
 import { homeExerciseNames } from '../lib/exercise-names';
 import { deepClone } from '../lib/id';
 import { triggerHaptic } from '../lib/native-files';
-import { volume, warmupsFor, type Draft, type Session, type SetLog } from '../lib/training';
+import { estimated1RM, exerciseRecords } from '../lib/records';
+import { volume, warmupsFor, type Draft, type Session, type SetLog, type SetTag } from '../lib/training';
+import {
+  displayToKg,
+  formatVolume,
+  formatWeight,
+  kgToDisplay,
+  type AppSettings,
+  type WeightUnit,
+} from '../lib/units';
 import { ExercisePhotos } from './ExercisePhotos';
+import PlateCalculatorModal from './PlateCalculatorModal';
+import RestTimerBar from './RestTimerBar';
 import WorkoutEncouragement from './WorkoutEncouragement';
 import { colors } from '../theme';
 
@@ -27,23 +54,35 @@ type Props = {
   draft: Draft;
   sessions: Session[];
   userName?: string;
+  settings: AppSettings;
+  exerciseNotes?: Record<string, string>;
   initialView: 'single' | 'all';
   onChange: (draft: Draft) => void;
   onClose: () => void;
   onFinish: () => void;
 };
 
+function KeepAwakeGuard() {
+  useKeepAwake();
+  return null;
+}
+
+const tagCycle: SetTag[] = ['normal', 'drop', 'failure'];
+
 export default function WorkoutSession({
   visible,
   draft: savedDraft,
   sessions,
   userName,
+  settings,
+  exerciseNotes,
   initialView,
   onChange,
   onClose,
   onFinish,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const unit = settings.weightUnit;
   const draft: Draft = {
     ...savedDraft,
     warmups:
@@ -61,6 +100,8 @@ export default function WorkoutSession({
   const [view, setView] = useState<'single' | 'all'>(initialView);
   const [detailTab, setDetailTab] = useState<'log' | 'guide'>('log');
   const [reviewFinish, setReviewFinish] = useState(false);
+  const [restTriggerKey, setRestTriggerKey] = useState(0);
+  const [plateWeightKg, setPlateWeightKg] = useState<number | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
   const isWarmup = active < warmups.length;
@@ -70,10 +111,25 @@ export default function WorkoutSession({
   const guideName = warmup?.guideName ?? exercise?.name ?? '';
   const name = warmup?.name ?? exercise?.name ?? '';
   const guide = exerciseCatalog[guideName];
-  const previous = [...sessions]
-    .reverse()
-    .flatMap(s => s.exercises)
-    .find(e => e.name === exercise?.name);
+
+  const previous = useMemo(
+    () =>
+      exercise
+        ? [...sessions]
+            .reverse()
+            .flatMap(s => s.exercises)
+            .find(e => e.name === exercise.name)
+        : undefined,
+    [exercise, sessions]
+  );
+
+  const priorRecord = useMemo(
+    () => (exercise ? exerciseRecords(exercise.name, sessions) : null),
+    [exercise, sessions]
+  );
+
+  const carryForwardNote = exercise ? exerciseNotes?.[exercise.name] : undefined;
+
   const completedSets = draft.exercises.flatMap(e => e.sets).filter(s => s.done).length;
   const totalSets = draft.exercises.reduce((sum, e) => sum + e.sets.length, 0);
   const warmupsDone = warmups.filter(w => w.done).length;
@@ -86,11 +142,55 @@ export default function WorkoutSession({
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
-  function updateSet(setIndex: number, field: keyof SetLog, value: number | boolean) {
+  function updateSet(setIndex: number, field: keyof SetLog, value: number | boolean | SetTag) {
     const next = deepClone(draft);
     Object.assign(next.exercises[exerciseIndex].sets[setIndex], { [field]: value });
-    if (field === 'done' && value === true) triggerHaptic('medium');
+    if (field === 'done' && value === true) {
+      triggerHaptic('medium');
+      setRestTriggerKey(k => k + 1);
+    }
     onChange(next);
+  }
+
+  function addSet() {
+    if (!exercise || exercise.sets.length >= 12) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    const sets = next.exercises[exerciseIndex].sets;
+    const lastSet = sets[sets.length - 1];
+    sets.push({
+      weight: lastSet?.weight ?? 0,
+      reps: lastSet?.reps ?? 10,
+      done: false,
+    });
+    onChange(next);
+  }
+
+  function removeSet(setIndex: number) {
+    if (!exercise || exercise.sets.length <= 1) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    next.exercises[exerciseIndex].sets.splice(setIndex, 1);
+    onChange(next);
+  }
+
+  function cycleSetTag(setIndex: number) {
+    if (!exercise) return;
+    const currentTag = exercise.sets[setIndex]?.tag ?? 'normal';
+    const nextTag = tagCycle[(tagCycle.indexOf(currentTag) + 1) % tagCycle.length];
+    triggerHaptic('light');
+    updateSet(setIndex, 'tag', nextTag);
+  }
+
+  function updateExerciseNote(note: string) {
+    if (!exercise) return;
+    const next = deepClone(draft);
+    next.exercises[exerciseIndex].note = note.slice(0, 500);
+    onChange(next);
+  }
+
+  function updateSessionNote(note: string) {
+    onChange({ ...draft, note: note.slice(0, 500) });
   }
 
   function completeWarmup() {
@@ -111,8 +211,13 @@ export default function WorkoutSession({
     }
   }
 
+  const maxActiveWeightKg = exercise
+    ? Math.max(settings.barbellWeightKg, ...exercise.sets.map(s => s.weight))
+    : settings.barbellWeightKg;
+
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+      {visible ? <KeepAwakeGuard /> : null}
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={[styles.root, { paddingTop: Math.max(insets.top, 12) }]}
@@ -152,6 +257,12 @@ export default function WorkoutSession({
           </Pressable>
         </View>
 
+        <RestTimerBar
+          triggerKey={restTriggerKey}
+          defaultSeconds={settings.defaultRestSeconds}
+          autoStart={settings.autoStartRestTimer}
+        />
+
         <WorkoutEncouragement name={userName} completedSets={completedSets} activeIndex={active} />
 
         <ScrollView
@@ -166,6 +277,21 @@ export default function WorkoutSession({
               <Text style={styles.overviewSub}>
                 {warmups.length} warm-ups · {draft.exercises.length} exercises · {totalSets} working sets
               </Text>
+
+              <View style={styles.noteCard}>
+                <View style={styles.noteHead}>
+                  <StickyNote size={14} color={colors.lime} />
+                  <Text style={styles.noteTitle}>Session note</Text>
+                </View>
+                <TextInput
+                  style={styles.noteInput}
+                  placeholder="Energy, sleep, pump, or cues for next time…"
+                  placeholderTextColor="#6e736b"
+                  value={draft.note ?? ''}
+                  onChangeText={updateSessionNote}
+                  multiline
+                />
+              </View>
 
               <View style={styles.listHeader}>
                 <Flame size={15} color={colors.lime} />
@@ -206,6 +332,7 @@ export default function WorkoutSession({
                     <Text style={styles.rowName}>{e.name}</Text>
                     <Text style={styles.rowSub}>
                       {e.sets.length} sets · {e.sets.filter(s => s.done).length} completed
+                      {e.note ? ' · Has note' : ''}
                     </Text>
                   </Pressable>
                   <Pressable style={styles.rowDetailsBtn} onPress={() => go(i + warmups.length, true)}>
@@ -288,6 +415,15 @@ export default function WorkoutSession({
                     How to do it
                   </Text>
                 </Pressable>
+                {!isWarmup ? (
+                  <Pressable
+                    style={styles.plateBtn}
+                    onPress={() => setPlateWeightKg(maxActiveWeightKg)}
+                  >
+                    <Calculator size={13} color={colors.lime} />
+                    <Text style={styles.plateBtnText}>Plates</Text>
+                  </Pressable>
+                ) : null}
               </View>
 
               {detailTab === 'guide' ? (
@@ -346,35 +482,95 @@ export default function WorkoutSession({
                 <View style={styles.setsWrap}>
                   <Text style={styles.previousText}>
                     {previous
-                      ? `Previous: ${previous.sets.map(s => `${s.weight} kg × ${s.reps}`).join(' · ')}`
+                      ? `Previous: ${previous.sets.map(s => `${formatWeight(s.weight, unit)} × ${s.reps}`).join(' · ')}`
                       : 'First time with this exercise · Choose your starting load'}
                   </Text>
 
+                  {priorRecord && priorRecord.bestWeightKg > 0 ? (
+                    <View style={styles.prBanner}>
+                      <Trophy size={13} color={colors.lime} />
+                      <Text style={styles.prBannerText}>
+                        PR: {formatWeight(priorRecord.bestWeightKg, unit)} × {priorRecord.bestWeightReps} · Est. 1RM:{' '}
+                        {formatWeight(priorRecord.best1RMKg, unit)}
+                      </Text>
+                    </View>
+                  ) : null}
+
+                  {carryForwardNote && !exercise.note ? (
+                    <View style={styles.carryNoteBox}>
+                      <StickyNote size={13} color={colors.lime} />
+                      <Text style={styles.carryNoteText}>Last cue: {carryForwardNote}</Text>
+                    </View>
+                  ) : null}
+
                   <View style={styles.setHeaderRow}>
-                    <Text style={[styles.setHeaderLabel, { width: 32 }]}>SET</Text>
-                    <Text style={[styles.setHeaderLabel, { flex: 1 }]}>WEIGHT (KG)</Text>
+                    <Text style={[styles.setHeaderLabel, { width: 38 }]}>SET</Text>
+                    <Text style={[styles.setHeaderLabel, { flex: 1 }]}>WEIGHT ({unit.toUpperCase()})</Text>
                     <Text style={[styles.setHeaderLabel, { flex: 1 }]}>REPS</Text>
                     <Text style={[styles.setHeaderLabel, { width: 48 }]}>DONE</Text>
+                    {exercise.sets.length > 1 ? <View style={{ width: 28 }} /> : null}
                   </View>
 
-                  {exercise.sets.map((s, si) => (
-                    <SetRowItem
-                      key={`${exercise.name}-${si}`}
-                      index={si}
-                      set={s}
-                      onWeightChange={val => updateSet(si, 'weight', val)}
-                      onRepsChange={reps => {
-                        const next = deepClone(draft);
-                        next.exercises[exerciseIndex].sets[si].reps = reps;
-                        if (reps === 0) next.exercises[exerciseIndex].sets[si].done = false;
-                        onChange(next);
-                      }}
-                      onToggleDone={() => updateSet(si, 'done', !s.done)}
+                  {exercise.sets.map((s, si) => {
+                    const set1RM = estimated1RM(s.weight, s.reps);
+                    const isNewPR =
+                      s.done &&
+                      s.weight > 0 &&
+                      s.reps > 0 &&
+                      (!priorRecord ||
+                        s.weight > priorRecord.bestWeightKg ||
+                        set1RM > priorRecord.best1RMKg + 0.5);
+
+                    return (
+                      <SetRowItem
+                        key={`${exercise.name}-${si}-${unit}`}
+                        index={si}
+                        set={s}
+                        unit={unit}
+                        isNewPR={isNewPR}
+                        canRemove={exercise.sets.length > 1}
+                        onCycleTag={() => cycleSetTag(si)}
+                        onWeightChangeKg={valKg => updateSet(si, 'weight', valKg)}
+                        onRepsChange={reps => {
+                          const next = deepClone(draft);
+                          next.exercises[exerciseIndex].sets[si].reps = reps;
+                          if (reps === 0) next.exercises[exerciseIndex].sets[si].done = false;
+                          onChange(next);
+                        }}
+                        onToggleDone={() => updateSet(si, 'done', !s.done)}
+                        onRemove={() => removeSet(si)}
+                      />
+                    );
+                  })}
+
+                  <View style={styles.setActionsRow}>
+                    <Pressable
+                      style={[styles.addSetBtn, exercise.sets.length >= 12 && styles.disabled]}
+                      disabled={exercise.sets.length >= 12}
+                      onPress={addSet}
+                    >
+                      <Plus size={15} color={colors.lime} />
+                      <Text style={styles.addSetText}>Add set</Text>
+                    </Pressable>
+                    <Text style={styles.tagHint}>Tap set # for Drop (D) / Failure (F)</Text>
+                  </View>
+
+                  <View style={styles.noteCard}>
+                    <View style={styles.noteHead}>
+                      <StickyNote size={13} color={colors.lime} />
+                      <Text style={styles.noteTitle}>Exercise note</Text>
+                    </View>
+                    <TextInput
+                      style={styles.noteInput}
+                      placeholder={carryForwardNote || 'Add seat setting, form cue, or next-session target…'}
+                      placeholderTextColor="#6e736b"
+                      value={exercise.note ?? ''}
+                      onChangeText={updateExerciseNote}
                     />
-                  ))}
+                  </View>
 
                   <Text style={styles.footnote}>
-                    Check a set only after you finish it. 0 kg is available for bodyweight work.
+                    Check a set after you finish it to start your rest timer. 0 {unit} is available for bodyweight work.
                   </Text>
                 </View>
               ) : null}
@@ -413,7 +609,7 @@ export default function WorkoutSession({
                 <Text style={styles.totalsLeft}>
                   {completedSets}/{totalSets} sets · {warmupsDone}/{warmups.length} warm-ups
                 </Text>
-                <Text style={styles.totalsVolume}>{volume(draft).toLocaleString()} kg</Text>
+                <Text style={styles.totalsVolume}>{formatVolume(volume(draft), unit)}</Text>
               </View>
 
               {view === 'single' ? (
@@ -469,6 +665,14 @@ export default function WorkoutSession({
           )}
         </View>
       </KeyboardAvoidingView>
+
+      <PlateCalculatorModal
+        visible={plateWeightKg !== null}
+        initialWeightKg={plateWeightKg ?? settings.barbellWeightKg}
+        unit={unit}
+        barWeightKg={settings.barbellWeightKg}
+        onClose={() => setPlateWeightKg(null)}
+      />
     </Modal>
   );
 }
@@ -476,60 +680,114 @@ export default function WorkoutSession({
 function SetRowItem({
   index,
   set,
-  onWeightChange,
+  unit,
+  isNewPR,
+  canRemove,
+  onCycleTag,
+  onWeightChangeKg,
   onRepsChange,
   onToggleDone,
+  onRemove,
 }: {
   index: number;
   set: SetLog;
-  onWeightChange: (val: number) => void;
+  unit: WeightUnit;
+  isNewPR: boolean;
+  canRemove: boolean;
+  onCycleTag: () => void;
+  onWeightChangeKg: (valKg: number) => void;
   onRepsChange: (val: number) => void;
   onToggleDone: () => void;
+  onRemove: () => void;
 }) {
-  const [weightText, setWeightText] = useState(String(set.weight));
+  const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
   const [repsText, setRepsText] = useState(String(set.reps));
 
+  useEffect(() => {
+    setWeightText(String(kgToDisplay(set.weight, unit)));
+  }, [unit]);
+
+  const tag = set.tag ?? 'normal';
+  const tagText = tag === 'drop' ? 'D' : tag === 'failure' ? 'F' : String(index + 1);
+
   return (
-    <View style={styles.setRow}>
-      <Text style={styles.setNum}>{index + 1}</Text>
-      <TextInput
-        style={[styles.setInput, set.done && styles.setInputDone]}
-        keyboardType="decimal-pad"
-        value={weightText}
-        onChangeText={t => {
-          const clean = t.replace(',', '.');
-          setWeightText(clean);
-          const parsed = Number(clean);
-          if (clean.trim() === '') {
-            onWeightChange(0);
-          } else if (Number.isFinite(parsed)) {
-            onWeightChange(Math.max(0, Math.min(2000, parsed)));
-          }
-        }}
-        onBlur={() => setWeightText(String(set.weight))}
-      />
-      <TextInput
-        style={[styles.setInput, set.done && styles.setInputDone]}
-        keyboardType="number-pad"
-        value={repsText}
-        onChangeText={t => {
-          setRepsText(t);
-          const parsed = Number(t);
-          if (t.trim() === '') {
-            onRepsChange(0);
-          } else if (Number.isFinite(parsed)) {
-            onRepsChange(Math.max(0, Math.min(500, Math.floor(parsed))));
-          }
-        }}
-        onBlur={() => setRepsText(String(set.reps))}
-      />
-      <Pressable
-        style={[styles.checkBtn, set.done && styles.checkBtnDone, set.reps < 1 && styles.disabled]}
-        disabled={set.reps < 1}
-        onPress={onToggleDone}
-      >
-        <Check size={19} color={set.done ? colors.limeInk : '#839474'} />
-      </Pressable>
+    <View style={styles.setItemWrap}>
+      <View style={styles.setRow}>
+        <Pressable
+          style={[
+            styles.setNumBadge,
+            tag === 'drop' && styles.tagDrop,
+            tag === 'failure' && styles.tagFailure,
+          ]}
+          onPress={onCycleTag}
+        >
+          <Text
+            style={[
+              styles.setNumText,
+              tag === 'drop' && { color: '#ffd166' },
+              tag === 'failure' && { color: '#ff7b7b' },
+            ]}
+          >
+            {tagText}
+          </Text>
+        </Pressable>
+
+        <TextInput
+          style={[styles.setInput, set.done && styles.setInputDone]}
+          keyboardType="decimal-pad"
+          value={weightText}
+          onChangeText={t => {
+            const clean = t.replace(',', '.');
+            setWeightText(clean);
+            const parsed = Number(clean);
+            if (clean.trim() === '') {
+              onWeightChangeKg(0);
+            } else if (Number.isFinite(parsed)) {
+              onWeightChangeKg(Math.max(0, Math.min(2000, displayToKg(parsed, unit))));
+            }
+          }}
+          onBlur={() => setWeightText(String(kgToDisplay(set.weight, unit)))}
+        />
+
+        <TextInput
+          style={[styles.setInput, set.done && styles.setInputDone]}
+          keyboardType="number-pad"
+          value={repsText}
+          onChangeText={t => {
+            setRepsText(t);
+            const parsed = Number(t);
+            if (t.trim() === '') {
+              onRepsChange(0);
+            } else if (Number.isFinite(parsed)) {
+              onRepsChange(Math.max(0, Math.min(500, Math.floor(parsed))));
+            }
+          }}
+          onBlur={() => setRepsText(String(set.reps))}
+        />
+
+        <Pressable
+          style={[styles.checkBtn, set.done && styles.checkBtnDone, set.reps < 1 && styles.disabled]}
+          disabled={set.reps < 1}
+          onPress={onToggleDone}
+        >
+          <Check size={19} color={set.done ? colors.limeInk : '#839474'} />
+        </Pressable>
+
+        {canRemove ? (
+          <Pressable style={styles.removeSetBtn} onPress={onRemove} accessibilityLabel={`Remove set ${index + 1}`}>
+            <Trash2 size={14} color="#8f8f96" />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {isNewPR ? (
+        <View style={styles.inlinePR}>
+          <Trophy size={11} color={colors.lime} />
+          <Text style={styles.inlinePRText}>
+            NEW PR · Est. 1RM {formatWeight(estimated1RM(set.weight, set.reps), unit)}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -545,7 +803,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
     paddingHorizontal: 18,
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
   eyebrow: {
     fontSize: 9,
@@ -554,10 +812,10 @@ const styles = StyleSheet.create({
     color: '#a4aa9d',
   },
   title: {
-    fontSize: 24,
+    fontSize: 23,
     fontWeight: '800',
     color: colors.text,
-    marginTop: 4,
+    marginTop: 3,
     letterSpacing: -0.7,
   },
   closeBtn: {
@@ -576,7 +834,7 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     padding: 4,
     marginHorizontal: 18,
-    marginBottom: 10,
+    marginBottom: 8,
     gap: 4,
   },
   switchBtn: {
@@ -585,7 +843,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    minHeight: 42,
+    minHeight: 40,
     borderRadius: 10,
   },
   switchBtnActive: {
@@ -617,7 +875,7 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
   allWrap: {
-    gap: 6,
+    gap: 8,
   },
   overviewTitle: {
     fontSize: 20,
@@ -628,13 +886,13 @@ const styles = StyleSheet.create({
   overviewSub: {
     fontSize: 12,
     color: colors.muted,
-    marginBottom: 6,
+    marginBottom: 4,
   },
   listHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    marginTop: 14,
+    marginTop: 12,
     marginBottom: 4,
   },
   listHeaderTitle: {
@@ -710,7 +968,7 @@ const styles = StyleSheet.create({
   },
   progressHit: {
     flex: 1,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
   progressSegment: {
     height: 3.5,
@@ -752,7 +1010,8 @@ const styles = StyleSheet.create({
   },
   detailTabs: {
     flexDirection: 'row',
-    gap: 24,
+    alignItems: 'center',
+    gap: 20,
     borderBottomWidth: 1,
     borderBottomColor: colors.borderStrong,
     marginTop: 4,
@@ -761,7 +1020,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 46,
+    minHeight: 44,
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
   },
@@ -775,6 +1034,23 @@ const styles = StyleSheet.create({
   },
   detailTabTextActive: {
     color: colors.lime,
+  },
+  plateBtn: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  plateBtnText: {
+    fontSize: 11,
+    color: colors.lime,
+    fontWeight: '700',
   },
   guideWrap: {
     paddingTop: 12,
@@ -866,7 +1142,7 @@ const styles = StyleSheet.create({
     color: colors.limeInk,
   },
   setsWrap: {
-    paddingTop: 12,
+    paddingTop: 10,
     gap: 10,
   },
   previousText: {
@@ -874,11 +1150,41 @@ const styles = StyleSheet.create({
     color: '#9cae86',
     lineHeight: 18,
   },
+  prBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  prBannerText: {
+    fontSize: 11,
+    color: colors.lime,
+    fontWeight: '700',
+  },
+  carryNoteBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+  },
+  carryNoteText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#d0d8c5',
+  },
   setHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 4,
+    marginTop: 2,
   },
   setHeaderLabel: {
     fontSize: 9,
@@ -887,17 +1193,36 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontWeight: '700',
   },
+  setItemWrap: {
+    gap: 4,
+  },
   setRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
-  setNum: {
-    width: 32,
-    textAlign: 'center',
+  setNumBadge: {
+    width: 38,
+    height: 46,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tagDrop: {
+    backgroundColor: 'rgba(255,209,102,0.14)',
+    borderColor: 'rgba(255,209,102,0.45)',
+  },
+  tagFailure: {
+    backgroundColor: 'rgba(255,123,123,0.14)',
+    borderColor: 'rgba(255,123,123,0.45)',
+  },
+  setNumText: {
     color: '#a6b198',
-    fontWeight: '700',
-    fontSize: 14,
+    fontWeight: '800',
+    fontSize: 13,
   },
   setInput: {
     flex: 1,
@@ -905,10 +1230,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderStrong,
     borderRadius: 12,
-    minHeight: 48,
-    paddingHorizontal: 12,
+    minHeight: 46,
+    paddingHorizontal: 10,
     color: colors.text,
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '600',
     textAlign: 'center',
     fontVariant: ['tabular-nums'],
@@ -918,7 +1243,7 @@ const styles = StyleSheet.create({
   },
   checkBtn: {
     width: 48,
-    height: 48,
+    height: 46,
     borderRadius: 12,
     backgroundColor: '#30342b',
     borderWidth: 1,
@@ -930,11 +1255,81 @@ const styles = StyleSheet.create({
     backgroundColor: colors.lime,
     borderColor: colors.lime,
   },
+  removeSetBtn: {
+    width: 28,
+    height: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlinePR: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingLeft: 46,
+  },
+  inlinePRText: {
+    fontSize: 10,
+    color: colors.lime,
+    fontWeight: '700',
+  },
+  setActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginTop: 2,
+  },
+  addSetBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 13,
+    minHeight: 38,
+    borderRadius: 11,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  addSetText: {
+    fontSize: 12,
+    color: colors.lime,
+    fontWeight: '700',
+  },
+  tagHint: {
+    fontSize: 10,
+    color: colors.muted,
+    flex: 1,
+    textAlign: 'right',
+  },
+  noteCard: {
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    padding: 12,
+    gap: 6,
+  },
+  noteHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  noteTitle: {
+    fontSize: 11,
+    color: '#b4c2a4',
+    fontWeight: '700',
+  },
+  noteInput: {
+    color: colors.text,
+    fontSize: 13,
+    minHeight: 36,
+    paddingVertical: 4,
+  },
   footnote: {
     fontSize: 11,
     color: '#94a186',
     lineHeight: 18,
-    marginTop: 10,
+    marginTop: 4,
   },
   controls: {
     borderTopWidth: 1,

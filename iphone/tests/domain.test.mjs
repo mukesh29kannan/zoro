@@ -40,6 +40,21 @@ import {
   mergeSensorSteps,
   stepGoalStreak,
 } from '../src/lib/native-steps';
+import {
+  calculatePlates,
+  defaultSettings,
+  displayToKg,
+  formatWeight,
+  kgToDisplay,
+  resolveSettings,
+} from '../src/lib/units';
+import {
+  allPersonalRecords,
+  buildConsistencyHeatmap,
+  detectSessionPRs,
+  estimated1RM,
+} from '../src/lib/records';
+import { upsertBodyWeight } from '../src/lib/training';
 
 test('training volume, dates, weekly rotation, and draft snapshots match web rules', () => {
   assert.equal(
@@ -231,4 +246,77 @@ test('native iPhone CoreMotion step helpers compute 7-day windows, merge cleanly
     10000
   );
   assert.equal(streak, 2);
+});
+
+test('units, plate calculator, PR/1RM detection, heatmap, body weight log, and extended store backup work', () => {
+  assert.equal(kgToDisplay(100, 'kg'), 100);
+  assert.ok(Math.abs(kgToDisplay(100, 'lbs') - 220.5) < 0.2);
+  assert.ok(Math.abs(displayToKg(220.46, 'lbs') - 100) < 0.1);
+  assert.equal(formatWeight(60, 'kg'), '60 kg');
+
+  const plates = calculatePlates(100, 'kg', 20);
+  assert.deepEqual(plates.perSide, [25, 15]);
+  assert.equal(plates.remainder, 0);
+
+  assert.equal(estimated1RM(100, 1), 100);
+  assert.equal(estimated1RM(100, 6), 120);
+  assert.equal(estimated1RM(0, 12), 0);
+
+  const s1 = {
+    id: 's1',
+    date: '2026-11-01',
+    name: 'Upper',
+    note: 'Felt strong',
+    durationMinutes: 48,
+    exercises: [
+      {
+        name: 'Bench press',
+        note: 'Pause on chest',
+        sets: [
+          { weight: 80, reps: 8, done: true, tag: 'normal' },
+          { weight: 60, reps: 12, done: true, tag: 'drop' },
+        ],
+      },
+    ],
+  };
+  const s2 = {
+    id: 's2',
+    date: '2026-11-05',
+    name: 'Upper',
+    exercises: [{ name: 'Bench press', sets: [{ weight: 85, reps: 8, done: true, tag: 'failure' }] }],
+  };
+  const prs = detectSessionPRs(s2, [s1]);
+  assert.equal(prs.length, 1);
+  assert.equal(prs[0].kind, 'weight');
+  assert.equal(prs[0].valueKg, 85);
+
+  const wall = allPersonalRecords([s1, s2]);
+  assert.equal(wall[0].name, 'Bench press');
+  assert.equal(wall[0].bestWeightKg, 85);
+
+  const grid = buildConsistencyHeatmap([s1, s2], { '2026-11-01': 12000, '2026-11-02': 10500 }, 10000, new Date(2026, 10, 6), 12);
+  assert.equal(grid.length, 12);
+  const flat = grid.flat();
+  assert.equal(flat.find(d => d.date === '2026-11-01')?.level, 3);
+  assert.equal(flat.find(d => d.date === '2026-11-02')?.level, 1);
+  assert.equal(flat.find(d => d.date === '2026-11-05')?.level, 2);
+
+  let bw = upsertBodyWeight(undefined, '2026-11-01', 74.2);
+  bw = upsertBodyWeight(bw, '2026-11-01', 73.8);
+  bw = upsertBodyWeight(bw, '2026-11-05', 73.4);
+  assert.equal(bw.length, 2);
+  assert.equal(bw[0].weightKg, 73.8);
+
+  const fullStore = {
+    ...initialStore,
+    sessions: [s1, s2],
+    settings: resolveSettings({ ...defaultSettings, weightUnit: 'lbs', stepGoal: 12000, defaultRestSeconds: 120 }),
+    bodyWeightLog: bw,
+    exerciseNotes: { 'Bench press': 'Pause on chest' },
+  };
+  assert.ok(isStore(fullStore));
+  const roundTripped = parseBackup(serializeBackup(fullStore));
+  assert.deepEqual(roundTripped.settings, fullStore.settings);
+  assert.deepEqual(roundTripped.bodyWeightLog, bw);
+  assert.deepEqual(roundTripped.exerciseNotes, fullStore.exerciseNotes);
 });

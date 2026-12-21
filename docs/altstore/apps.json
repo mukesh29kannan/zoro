@@ -1,0 +1,37 @@
+{
+  "name": "FORM Fitness",
+  "subtitle": "Personal workout & step tracker — created by Mukesh Kannan for free",
+  "description": "Official AltStore & SideStore source for FORM. Offline-first strength training, 100 illustrated exercises, rest timer, PR/1RM insights, 3D workout summary cards, and automatic CoreMotion step tracking.",
+  "iconURL": "https://raw.githubusercontent.com/mukesh29kannan/zoro/main/docs/altstore/icon.png",
+  "tintColor": "#c7fa65",
+  "website": "https://github.com/mukesh29kannan/zoro",
+  "apps": [
+    {
+      "name": "FORM",
+      "bundleIdentifier": "com.formfitness.app",
+      "developerName": "Mukesh Kannan",
+      "subtitle": "Personal workout tracker & automatic step counter",
+      "localizedDescription": "Offline-first strength & movement tracker. Includes 12 preset splits, a 7-day custom split builder, 100 exercises with 200 local demonstration photos, built-in rest timer, PR & estimated 1RM tracking, consistency heatmap, body weight log, 3D shareable workout cards, local training reminders, and automatic iPhone Motion & Fitness step tracking. Created by Mukesh Kannan for free.",
+      "iconURL": "https://raw.githubusercontent.com/mukesh29kannan/zoro/main/docs/altstore/icon.png",
+      "tintColor": "#c7fa65",
+      "category": "lifestyle",
+      "versions": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMotionUsageDescription": "Allow FORM to automatically track your daily steps and movement activity."
+        }
+      }
+    }
+  ],
+  "news": [
+    {
+      "title": "FORM v1.0.0",
+      "identifier": "form-release-1.0.0",
+      "caption": "Automatic step tracking, rest timer, PR/1RM insights, 3D workout cards, and more.",
+      "date": "2026-12-21T16:16:28.240Z",
+      "tintColor": "#c7fa65",
+      "notify": false
+    }
+  ]
+}

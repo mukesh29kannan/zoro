@@ -3,7 +3,9 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fro
 import { Check, ChevronDown, ChevronRight, Search, TrendingUp } from 'lucide-react-native';
 import { exerciseCatalog } from '../lib/exercise-catalog';
 import { exerciseInsights } from '../lib/programs';
+import { exerciseRecords } from '../lib/records';
 import type { Session } from '../lib/training';
+import { formatVolume, formatWeight, kgToDisplay, type WeightUnit } from '../lib/units';
 import { ExercisePhotos } from './ExercisePhotos';
 import { TrendAreaChart } from './Charts';
 import SheetModal from './SheetModal';
@@ -12,14 +14,17 @@ import { colors } from '../theme';
 export function ExerciseDetails({
   name,
   sessions,
+  unit = 'kg',
   onClose,
 }: {
   name: string | null;
   sessions: Session[];
+  unit?: WeightUnit;
   onClose: () => void;
 }) {
   const guide = name ? exerciseCatalog[name] : undefined;
   const insights = useMemo(() => (name ? exerciseInsights(name, sessions) : null), [name, sessions]);
+  const records = useMemo(() => (name ? exerciseRecords(name, sessions) : null), [name, sessions]);
 
   if (!name) return null;
 
@@ -76,27 +81,25 @@ export function ExerciseDetails({
 
             <View style={styles.insightGrid}>
               <InsightCard label="WORKOUTS" value={String(insights.sessions)} />
-              <InsightCard label="TOTAL VOLUME" value={insights.volume.toLocaleString()} unit="kg" />
-              <InsightCard label="HEAVIEST SET" value={String(insights.best)} unit="kg" />
+              <InsightCard label="TOTAL VOLUME" value={Math.round(kgToDisplay(insights.volume, unit)).toLocaleString()} unit={unit} />
+              <InsightCard label="HEAVIEST SET" value={String(kgToDisplay(insights.best, unit))} unit={unit} />
               <InsightCard
-                label="FIRST → LATEST LOAD"
-                value={
-                  insights.change === null ? '—' : `${insights.change > 0 ? '+' : ''}${insights.change}`
-                }
-                unit={insights.change === null ? '' : 'kg'}
+                label="EST. 1RM (EPLEY)"
+                value={records && records.best1RMKg > 0 ? String(kgToDisplay(records.best1RMKg, unit)) : '—'}
+                unit={records && records.best1RMKg > 0 ? unit : ''}
               />
             </View>
 
             <Text style={styles.muted}>
-              Volume = external weight × reps. A 0 kg bodyweight set counts toward workouts and reps, with no estimated
-              bodyweight volume. Load changes do not account for differences in reps.
+              Volume = external weight × reps. A 0 {unit} bodyweight set counts toward workouts and reps, with no estimated
+              bodyweight volume. Est. 1RM uses the Epley formula on completed weighted sets.
             </Text>
 
             {insights.history.length > 0 ? (
               <>
                 <TrendAreaChart
-                  data={insights.history.map(h => ({ label: h.date.slice(5), value: h.best }))}
-                  unit="kg"
+                  data={insights.history.map(h => ({ label: h.date.slice(5), value: kgToDisplay(h.best, unit) }))}
+                  unit={unit}
                 />
                 <View style={styles.historyBlock}>
                   <Text style={styles.historyCaption}>Exercise history</Text>
@@ -112,9 +115,9 @@ export function ExerciseDetails({
                       <Text style={[styles.td, { flex: 1 }]}>
                         {h.sets} / {h.reps}
                       </Text>
-                      <Text style={[styles.td, { flex: 0.9, textAlign: 'right' }]}>{h.best} kg</Text>
+                      <Text style={[styles.td, { flex: 0.9, textAlign: 'right' }]}>{formatWeight(h.best, unit)}</Text>
                       <Text style={[styles.td, { flex: 1.1, textAlign: 'right', color: colors.lime }]}>
-                        {h.volume.toLocaleString()} kg
+                        {formatVolume(h.volume, unit)}
                       </Text>
                     </View>
                   ))}

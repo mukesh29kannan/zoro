@@ -1,7 +1,7 @@
 import React from 'react';
 import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Activity, Flame, Footprints, RefreshCw, Route, Settings } from 'lucide-react-native';
-import type { StepSensorStatus } from '../hooks/useNativeSteps';
+import { Activity, Flame, Footprints, HeartPulse, RefreshCw, Route, Settings } from 'lucide-react-native';
+import type { HealthConnectStatus, StepSensorStatus } from '../hooks/useNativeSteps';
 import { estimateMovementMetrics, stepGoalStreak } from '../lib/native-steps';
 import type { Profile } from '../lib/profile';
 import { triggerHaptic } from '../lib/native-files';
@@ -11,28 +11,37 @@ type Props = {
   todaySteps: number;
   stepsByDate: Record<string, number>;
   weekStepsTotal: number;
+  stepGoal: number;
   profile?: Profile;
   status: StepSensorStatus;
+  healthConnectStatus: HealthConnectStatus;
   syncing: boolean;
   lastSyncedAt: Date | null;
   onSyncNow: () => void;
   onRequestAccess: () => void;
+  onConnectHealthConnect: () => void;
+  onOpenHealthConnectSettings: () => void;
 };
 
 export default function NativeActivityCard({
   todaySteps,
   stepsByDate,
   weekStepsTotal,
+  stepGoal,
   profile,
   status,
+  healthConnectStatus,
   syncing,
   lastSyncedAt,
   onSyncNow,
   onRequestAccess,
+  onConnectHealthConnect,
+  onOpenHealthConnectSettings,
 }: Props) {
   const { distanceKm, activeKcal } = estimateMovementMetrics(todaySteps, profile);
-  const streak = stepGoalStreak(stepsByDate);
+  const streak = stepGoalStreak(stepsByDate, new Date(), stepGoal);
   const weekAvg = Math.round(weekStepsTotal / 7);
+  const goalKLabel = stepGoal % 1000 === 0 ? `${stepGoal / 1000}k` : stepGoal.toLocaleString();
 
   const isAndroid = Platform.OS === 'android';
   const deviceLabel = isAndroid ? 'Android' : 'iPhone';
@@ -42,7 +51,9 @@ export default function NativeActivityCard({
       ? syncing
         ? 'SYNCING…'
         : isAndroid
-          ? 'LIVE · STEP SENSOR'
+          ? healthConnectStatus === 'connected'
+            ? 'HEALTH CONNECT + SENSOR'
+            : 'LIVE · STEP SENSOR'
           : 'LIVE · IPHONE MOTION'
       : status === 'denied'
         ? 'PERMISSION NEEDED'
@@ -94,7 +105,7 @@ export default function NativeActivityCard({
           <Text style={[styles.statusText, status === 'tracking' && { color: colors.lime }]}>{badgeText}</Text>
         </View>
         <Text style={styles.streakText}>
-          {streak > 0 ? `${streak}-day 10k streak` : `7-day avg · ${weekAvg.toLocaleString()} steps`}
+          {streak > 0 ? `${streak}-day ${goalKLabel} streak` : `7-day avg · ${weekAvg.toLocaleString()} steps`}
         </Text>
       </View>
 
@@ -129,6 +140,26 @@ export default function NativeActivityCard({
           </Text>
         </View>
       </View>
+
+      {isAndroid && healthConnectStatus === 'available' ? (
+        <View style={styles.permissionBox}>
+          <Text style={styles.permissionText}>
+            Connect Android Health Connect to automatically sync up to 14 days of background steps (including Google Fit
+            and wearables).
+          </Text>
+          <Pressable style={styles.primaryBtn} onPress={onConnectHealthConnect}>
+            <HeartPulse size={15} color={colors.limeInk} />
+            <Text style={styles.primaryText}>Connect Health Connect</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {isAndroid && healthConnectStatus === 'connected' ? (
+        <Pressable style={styles.hcLink} onPress={onOpenHealthConnectSettings}>
+          <HeartPulse size={13} color={colors.lime} />
+          <Text style={styles.hcLinkText}>Health Connect synced (14-day history) · Manage</Text>
+        </Pressable>
+      ) : null}
 
       {status === 'denied' ? (
         <View style={styles.permissionBox}>
@@ -335,6 +366,16 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 17,
     color: '#8f9b83',
+  },
+  hcLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  hcLinkText: {
+    fontSize: 11,
+    color: colors.lime,
+    fontWeight: '600',
   },
   flex1: {
     flex: 1,

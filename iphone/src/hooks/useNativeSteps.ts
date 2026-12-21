@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { Pedometer } from 'expo-sensors';
+import {
+  getHealthConnectAvailability,
+  hasHealthConnectStepsPermission,
+  openHealthConnectApp,
+  readHealthConnectStepsLastDays,
+  requestHealthConnectStepsPermission,
+} from '../lib/android-health-connect';
 import { last7DayWindows } from '../lib/native-steps';
 import { dateKey } from '../lib/training';
 
 export type StepSensorStatus = 'checking' | 'tracking' | 'denied' | 'unavailable';
+export type HealthConnectStatus = 'connected' | 'available' | 'needs_update' | 'unavailable';
 
 type Options = {
   enabled: boolean;
@@ -35,6 +43,7 @@ async function ensureAndroidActivityPermission(requestIfNeeded: boolean): Promis
 
 export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
   const [status, setStatus] = useState<StepSensorStatus>('checking');
+  const [healthConnectStatus, setHealthConnectStatus] = useState<HealthConnectStatus>('unavailable');
   const [syncing, setSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
@@ -54,6 +63,47 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
     if (watchSubRef.current) {
       watchSubRef.current.remove();
       watchSubRef.current = null;
+    }
+  }, []);
+
+  const syncHealthConnectAndroid = useCallback(async (requestPermissionIfAvailable = false) => {
+    if (Platform.OS !== 'android') return false;
+    setSyncing(true);
+    try {
+      const avail = await getHealthConnectAvailability();
+      if (!mountedRef.current) return false;
+      if (avail !== 'available') {
+        setHealthConnectStatus(avail);
+        return false;
+      }
+
+      let granted = await hasHealthConnectStepsPermission();
+      if (!granted && requestPermissionIfAvailable) {
+        granted = await requestHealthConnectStepsPermission();
+      }
+      if (!mountedRef.current) return false;
+
+      if (!granted) {
+        setHealthConnectStatus('available');
+        return false;
+      }
+
+      setHealthConnectStatus('connected');
+      const hcSteps = await readHealthConnectStepsLastDays(14);
+      if (!mountedRef.current) return false;
+
+      if (Object.keys(hcSteps).length > 0) {
+        onSyncRef.current(hcSteps);
+        const todayKey = dateKey();
+        if (hcSteps[todayKey] !== undefined) {
+          baselineDayKeyRef.current = todayKey;
+          baselineTodayStepsRef.current = Math.max(baselineTodayStepsRef.current, hcSteps[todayKey]);
+        }
+      }
+      setLastSyncedAt(new Date());
+      return true;
+    } finally {
+      if (mountedRef.current) setSyncing(false);
     }
   }, []);
 
@@ -127,7 +177,6 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
         return;
       }
 
-      // iOS live CoreMotion watch anchored to exact 00:00–now baseline
       watchSubRef.current = Pedometer.watchStepCount(result => {
         if (!mountedRef.current) return;
         const now = new Date();
@@ -143,7 +192,7 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
         setLastSyncedAt(now);
       });
     } catch {
-      // Live watch is best-effort; never crash on devices without a step sensor.
+      // Live watch is best-effort.
     }
   }, [query7DaysIos, stopWatching]);
 
@@ -157,11 +206,15 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
 
       try {
         if (Platform.OS === 'android') {
+          // 1. Check & sync Health Connect silently if already permitted (for full 14-day background history).
+          const hcSynced = await syncHealthConnectAndroid(false);
+
+          // 2. Also attach hardware step sensor for live step updates.
           const androidPermGranted = await ensureAndroidActivityPermission(requestIfNeeded);
           if (!mountedRef.current) return;
           if (!androidPermGranted) {
             stopWatching();
-            setStatus('denied');
+            setStatus(hcSynced ? 'tracking' : 'denied');
             return;
           }
         }
@@ -169,7 +222,7 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
         const available = await Pedometer.isAvailableAsync();
         if (!mountedRef.current) return;
         if (!available) {
-          setStatus('unavailable');
+          setStatus(Platform.OS === 'android' && healthConnectStatus === 'connected' ? 'tracking' : 'unavailable');
           return;
         }
 
@@ -183,7 +236,7 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
 
         if (!perm.granted) {
           stopWatching();
-          setStatus('denied');
+          setStatus(Platform.OS === 'android' && healthConnectStatus === 'connected' ? 'tracking' : 'denied');
           return;
         }
 
@@ -202,7 +255,7 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
         }
       }
     },
-    [enabled, query7DaysIos, startLiveWatch, stopWatching]
+    [enabled, healthConnectStatus, query7DaysIos, startLiveWatch, stopWatching, syncHealthConnectAndroid]
   );
 
   useEffect(() => {
@@ -216,9 +269,8 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
     };
   }, [enabled, initializeAndSync, stopWatching]);
 
-  // Re-sync automatically when returning from background or every 60s while active.
   useEffect(() => {
-    if (!enabled || status !== 'tracking') return;
+    if (!enabled || (status !== 'tracking' && healthConnectStatus !== 'connected')) return;
 
     const refresh = () => {
       if (Platform.OS === 'ios') {
@@ -226,12 +278,12 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
           if (mountedRef.current) startLiveWatch();
         });
       } else {
-        // On Android, keep live listener attached and roll over day cleanly if midnight passed.
-        const todayKey = dateKey();
-        if (todayKey !== baselineDayKeyRef.current) {
-          startLiveWatch();
-        }
-        setLastSyncedAt(new Date());
+        void syncHealthConnectAndroid(false).then(() => {
+          const todayKey = dateKey();
+          if (todayKey !== baselineDayKeyRef.current) {
+            startLiveWatch();
+          }
+        });
       }
     };
 
@@ -247,23 +299,34 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
       clearInterval(interval);
       sub.remove();
     };
-  }, [enabled, status, query7DaysIos, startLiveWatch]);
+  }, [enabled, status, healthConnectStatus, query7DaysIos, startLiveWatch, syncHealthConnectAndroid]);
 
   const syncNow = useCallback(async () => {
-    if (status === 'tracking') {
-      if (Platform.OS === 'ios') {
+    if (Platform.OS === 'ios') {
+      if (status === 'tracking') {
         await query7DaysIos();
         startLiveWatch();
       } else {
-        setSyncing(true);
-        startLiveWatch();
-        setLastSyncedAt(new Date());
-        setSyncing(false);
+        await initializeAndSync(true);
       }
     } else {
-      await initializeAndSync(true);
+      await syncHealthConnectAndroid(false);
+      if (status === 'tracking') {
+        startLiveWatch();
+        setLastSyncedAt(new Date());
+      } else {
+        await initializeAndSync(true);
+      }
     }
-  }, [status, query7DaysIos, startLiveWatch, initializeAndSync]);
+  }, [status, query7DaysIos, startLiveWatch, initializeAndSync, syncHealthConnectAndroid]);
+
+  const connectHealthConnect = useCallback(async () => {
+    const ok = await syncHealthConnectAndroid(true);
+    if (ok) {
+      setStatus('tracking');
+    }
+    return ok;
+  }, [syncHealthConnectAndroid]);
 
   const requestAccess = useCallback(async () => {
     await initializeAndSync(true);
@@ -271,9 +334,12 @@ export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
 
   return {
     status,
+    healthConnectStatus,
     syncing,
     lastSyncedAt,
     syncNow,
     requestAccess,
+    connectHealthConnect,
+    openHealthConnectSettings: openHealthConnectApp,
   };
 }

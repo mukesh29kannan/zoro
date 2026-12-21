@@ -36,6 +36,18 @@ export async function shareJsonFile(text: string, filename: string): Promise<voi
   });
 }
 
+export async function shareImageFile(uri: string, title = 'FORM Workout Summary'): Promise<void> {
+  const available = await Sharing.isAvailableAsync();
+  if (!available) {
+    throw new Error('Sharing is not available on this device.');
+  }
+  await Sharing.shareAsync(uri, {
+    mimeType: 'image/png',
+    dialogTitle: title,
+    UTI: 'public.png',
+  });
+}
+
 export type PickedFile = {
   uri: string;
   name: string;

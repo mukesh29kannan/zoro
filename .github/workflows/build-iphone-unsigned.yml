@@ -12,6 +12,7 @@ on:
       - main
     paths:
       - 'iphone/**'
+      - 'packages/form-core/**'
       - '.github/workflows/build-iphone-unsigned.yml'
 
 concurrency:
