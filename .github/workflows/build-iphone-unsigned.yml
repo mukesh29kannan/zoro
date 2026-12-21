@@ -1,0 +1,137 @@
+name: Build Unsigned iPhone IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: 'Optional iOS build number override (defaults to GitHub run number)'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+    paths:
+      - 'iphone/**'
+      - '.github/workflows/build-iphone-unsigned.yml'
+
+concurrency:
+  group: iphone-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned-ipa:
+    name: Build Unsigned iOS IPA (ARM64)
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    defaults:
+      run:
+        working-directory: iphone
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: iphone/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run domain unit tests
+        run: npm test
+
+      - name: Verify Xcode and CocoaPods toolchain
+        run: |
+          xcodebuild -version
+          pod --version
+
+      - name: Set iOS build number
+        env:
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          BUILD_NUM="${INPUT_BUILD_NUMBER:-$RUN_NUMBER}"
+          BUILD_NUM="$BUILD_NUM" node -e "
+            const fs = require('fs');
+            const cfg = JSON.parse(fs.readFileSync('app.json', 'utf8'));
+            cfg.expo.ios.buildNumber = String(process.env.BUILD_NUM);
+            fs.writeFileSync('app.json', JSON.stringify(cfg, null, 2) + '\n');
+          "
+          echo "Using iOS buildNumber=$BUILD_NUM"
+
+      - name: Prebuild native iOS project (Expo CNG)
+        env:
+          CI: 1
+          EXPO_NO_TELEMETRY: 1
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods dependencies
+        working-directory: iphone/ios
+        run: pod install --repo-update
+
+      - name: Build unsigned Release archive for iPhone (iphoneos)
+        env:
+          NODE_BINARY: /usr/local/bin/node
+        run: |
+          set -o pipefail
+          NODE_PATH="$(which node)"
+          echo "export NODE_BINARY=$NODE_PATH" > ios/.xcode.env.local
+
+          WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/FORM.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            archive
+
+      - name: Package unsigned .ipa and verify JS bundle
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find "$RUNNER_TEMP/FORM.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: No .app bundle found inside archive."
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+
+          if [ ! -f "$APP_PATH/main.jsbundle" ]; then
+            echo "ERROR: main.jsbundle missing inside $APP_PATH — Release JS bundle was not embedded."
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+
+          # Remove any lingering signature folder so sideloaders can cleanly sign with user's Apple ID.
+          rm -rf "$APP_PATH/_CodeSignature" "$APP_PATH/embedded.mobileprovision"
+
+          rm -rf "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/output"
+          mkdir -p "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/output"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+
+          (cd "$RUNNER_TEMP" && zip -r -y "$GITHUB_WORKSPACE/output/FORM-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/output/FORM-unsigned.ipa"
+
+      - name: Upload unsigned iPhone IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FORM-iphone-unsigned-ipa
+          path: output/FORM-unsigned.ipa
+          retention-days: 30

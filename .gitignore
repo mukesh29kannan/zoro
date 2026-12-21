@@ -6,3 +6,10 @@ tmp/
 
 playwright-report/
 test-results/
+
+iphone/ios/
+iphone/.expo/
+iphone/dist/
+iphone/build/
+output/
+
