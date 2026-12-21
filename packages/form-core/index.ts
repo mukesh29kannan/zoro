@@ -10,3 +10,4 @@ export * from './workout-selection.ts';
 export * from './backup.ts';
 export * from './records.ts';
 export * from './native-steps.ts';
+export * from './coaching.ts';

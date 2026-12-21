@@ -54,6 +54,13 @@ import {
   detectSessionPRs,
   estimated1RM,
 } from '../src/lib/records';
+import {
+  computeMuscleHeatmap,
+  computeTieredAchievements,
+  computeWeeklyRecap,
+  normalizeMuscleRegion,
+  suggestProgressiveOverload,
+} from '../src/lib/coaching';
 import { upsertBodyWeight } from '../src/lib/training';
 
 test('training volume, dates, weekly rotation, and draft snapshots match web rules', () => {
@@ -319,4 +326,157 @@ test('units, plate calculator, PR/1RM detection, heatmap, body weight log, and e
   assert.deepEqual(roundTripped.settings, fullStore.settings);
   assert.deepEqual(roundTripped.bodyWeightLog, bw);
   assert.deepEqual(roundTripped.exerciseNotes, fullStore.exerciseNotes);
+});
+
+test('progressive overload, muscle heatmap, tiered achievements, weekly recap, custom exercises, and chime asset work', () => {
+  const now = new Date(2026, 10, 12, 12, 0, 0);
+  const sPrev = {
+    id: 'prev-1',
+    date: '2026-11-02',
+    name: 'Push',
+    exercises: [
+      {
+        name: 'Bench press',
+        sets: [
+          { weight: 80, reps: 8, done: true },
+          { weight: 80, reps: 8, done: true },
+        ],
+      },
+    ],
+  };
+  const sCur = {
+    id: 'cur-1',
+    date: '2026-11-10',
+    name: 'Freestyle Upper',
+    exercises: [
+      {
+        name: 'Bench press',
+        sets: [
+          { weight: 82.5, reps: 9, done: true },
+          { weight: 82.5, reps: 9, done: true },
+          { weight: 82.5, reps: 9, done: true },
+        ],
+      },
+      {
+        name: 'Push-up',
+        sets: [
+          { weight: 0, reps: 15, done: true },
+          { weight: 0, reps: 15, done: true },
+        ],
+      },
+      {
+        name: 'Landmine Press',
+        sets: [
+          { weight: 30, reps: 6, done: true },
+          { weight: 30, reps: 6, done: true },
+        ],
+      },
+    ],
+  };
+
+  // Progressive overload: barbell >= 8 reps uniform weight -> +2.5 kg
+  const benchSuggestion = suggestProgressiveOverload('Bench press', [sPrev, sCur], 'barbell');
+  assert.equal(benchSuggestion?.kind, 'weight');
+  assert.equal(benchSuggestion?.suggestedWeightKg, 85);
+
+  // Progressive overload: bodyweight -> +1 rep
+  const pushupSuggestion = suggestProgressiveOverload('Push-up', [sPrev, sCur], 'bodyweight');
+  assert.equal(pushupSuggestion?.kind, 'reps');
+  assert.equal(pushupSuggestion?.suggestedReps, 16);
+
+  // Progressive overload: < 8 reps -> +1 rep before adding weight
+  const landmineSuggestion = suggestProgressiveOverload('Landmine Press', [sPrev, sCur], 'barbell');
+  assert.equal(landmineSuggestion?.kind, 'reps');
+  assert.equal(landmineSuggestion?.suggestedReps, 7);
+
+  // Muscle heatmap 7d vs 30d
+  const lookup = {
+    'Bench press': ['chest', 'triceps', 'shoulders'],
+    'Push-up': ['chest'],
+    'Landmine Press': ['shoulders', 'chest'],
+  };
+  assert.equal(normalizeMuscleRegion('middle back'), 'back');
+  assert.equal(normalizeMuscleRegion('lower back'), 'lowerBack');
+  const map7 = computeMuscleHeatmap([sPrev, sCur], lookup, 7, now);
+  assert.equal(map7.chest.sets, 7); // 3 + 2 + 2 (sPrev excluded from 7d)
+  assert.equal(map7.shoulders.sets, 5); // 3 + 2
+  const map30 = computeMuscleHeatmap([sPrev, sCur], lookup, 30, now);
+  assert.equal(map30.chest.sets, 9); // includes sPrev (+2)
+
+  // Tiered achievements
+  const achievements = computeTieredAchievements(
+    [sPrev, sCur],
+    { '2026-11-10': 10500, '2026-11-11': 11000 },
+    10000,
+    lookup,
+    now
+  );
+  assert.equal(achievements.length, 8);
+  assert.equal(achievements.find(a => a.id === 'iron-habit')?.tier, 'Bronze');
+  assert.equal(achievements.find(a => a.id === 'daily-stride')?.tier, 'Bronze');
+  assert.equal(achievements.find(a => a.id === 'complete-athlete')?.tier, 'Bronze');
+
+  // Weekly recap
+  const recap = computeWeeklyRecap(
+    [sPrev, sCur],
+    { '2026-11-10': 10500, '2026-11-11': 11000 },
+    10000,
+    4,
+    lookup,
+    now
+  );
+  assert.equal(recap.workoutsCount, 1);
+  assert.equal(recap.stepGoalDays, 2);
+  assert.equal(recap.topMuscle, 'Chest');
+  assert.ok(recap.prsCount >= 1);
+  assert.ok(recap.volumeDeltaKg > 0);
+
+  // Custom exercises + freestyle draft + new settings fields round-trip
+  const customExercises = [
+    {
+      name: 'Landmine Press',
+      muscles: ['shoulders', 'chest'],
+      equipment: 'barbell',
+      environments: ['gym'],
+      instructions: ['Press the barbell sleeve upward at an angle.'],
+    },
+  ];
+  const freestyleDraft = createSelectedDraft(
+    'Freestyle Push',
+    ['Bench press', 'Landmine Press'],
+    [sCur],
+    now,
+    true,
+    customExercises.map(c => c.name)
+  );
+  assert.deepEqual(
+    freestyleDraft.exercises.map(e => e.name),
+    ['Bench press', 'Landmine Press']
+  );
+
+  const extendedSettings = resolveSettings({
+    ...defaultSettings,
+    restTimerSound: false,
+    biometricLock: true,
+  });
+  assert.equal(extendedSettings.restTimerSound, false);
+  assert.equal(extendedSettings.biometricLock, true);
+
+  const storeWithCustom = {
+    ...initialStore,
+    sessions: [sPrev, sCur],
+    draft: freestyleDraft,
+    customExercises,
+    settings: extendedSettings,
+  };
+  assert.ok(isStore(storeWithCustom));
+  const restored = parseBackup(serializeBackup(storeWithCustom));
+  assert.deepEqual(restored.customExercises, customExercises);
+  assert.equal(restored.settings?.biometricLock, true);
+  assert.equal(restored.settings?.restTimerSound, false);
+
+  // Verify bundled gym chime WAV asset
+  const chime = fs.readFileSync(new URL('../assets/chime.wav', import.meta.url));
+  assert.equal(chime.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(chime.subarray(8, 12).toString('ascii'), 'WAVE');
 });

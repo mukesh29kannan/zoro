@@ -1,5 +1,6 @@
 import React, { type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View, KeyboardAvoidingView, Platform } from 'react-native';
+import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { X } from 'lucide-react-native';
 import { colors } from '../theme';
@@ -26,9 +27,20 @@ export default function SheetModal({
   const insets = useSafeAreaInsets();
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={!fullScreen} presentationStyle={fullScreen ? 'fullScreen' : 'overFullScreen'} onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="slide"
+      transparent={!fullScreen}
+      presentationStyle={fullScreen ? 'fullScreen' : 'overFullScreen'}
+      onRequestClose={onClose}
+    >
       <View style={[styles.backdrop, fullScreen && styles.fullBackdrop]}>
-        {!fullScreen && <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />}
+        {!fullScreen ? (
+          <>
+            <BlurView intensity={24} tint="dark" style={StyleSheet.absoluteFill} />
+            <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+          </>
+        ) : null}
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={[
@@ -38,19 +50,27 @@ export default function SheetModal({
           ]}
         >
           {!fullScreen && <View style={styles.handle} />}
-          <View style={styles.header}>
-            <View style={styles.headerText}>
-              <Text style={styles.eyebrow} numberOfLines={1}>{eyebrow}</Text>
-              {!!title && <Text style={styles.title} numberOfLines={1}>{title}</Text>}
+          <BlurView intensity={45} tint="dark" style={styles.headerBlur}>
+            <View style={styles.header}>
+              <View style={styles.headerText}>
+                <Text style={styles.eyebrow} numberOfLines={1}>
+                  {eyebrow}
+                </Text>
+                {!!title && (
+                  <Text style={styles.title} numberOfLines={1}>
+                    {title}
+                  </Text>
+                )}
+              </View>
+              <Pressable
+                onPress={onClose}
+                accessibilityLabel={`Close ${title || 'dialog'}`}
+                style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
+              >
+                <X size={20} color={colors.text} />
+              </Pressable>
             </View>
-            <Pressable
-              onPress={onClose}
-              accessibilityLabel={`Close ${title || 'dialog'}`}
-              style={({ pressed }) => [styles.closeBtn, pressed && styles.pressed]}
-            >
-              <X size={20} color={colors.text} />
-            </Pressable>
-          </View>
+          </BlurView>
           {scrollable ? (
             <ScrollView
               style={styles.scroll}
@@ -72,7 +92,7 @@ export default function SheetModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(0,0,0,0.58)',
     justifyContent: 'flex-end',
   },
   fullBackdrop: {
@@ -103,6 +123,11 @@ const styles = StyleSheet.create({
     marginTop: 4,
     marginBottom: 8,
   },
+  headerBlur: {
+    overflow: 'hidden',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -110,9 +135,7 @@ const styles = StyleSheet.create({
     gap: 12,
     paddingHorizontal: 20,
     paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    backgroundColor: colors.surface,
+    backgroundColor: 'rgba(28,28,30,0.65)',
   },
   headerText: {
     flex: 1,

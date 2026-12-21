@@ -24,17 +24,19 @@ import {
   Info,
   List,
   Plus,
+  Sparkles,
   StickyNote,
   Trash2,
   Trophy,
   X,
 } from 'lucide-react-native';
+import { suggestProgressiveOverload } from '../lib/coaching';
 import { exerciseCatalog } from '../lib/exercise-catalog';
 import { homeExerciseNames } from '../lib/exercise-names';
 import { deepClone } from '../lib/id';
 import { triggerHaptic } from '../lib/native-files';
 import { estimated1RM, exerciseRecords } from '../lib/records';
-import { volume, warmupsFor, type Draft, type Session, type SetLog, type SetTag } from '../lib/training';
+import { volume, warmupsFor, type CustomExercise, type Draft, type Session, type SetLog, type SetTag } from '../lib/training';
 import {
   displayToKg,
   formatVolume,
@@ -53,6 +55,7 @@ type Props = {
   visible: boolean;
   draft: Draft;
   sessions: Session[];
+  customExercises?: CustomExercise[];
   userName?: string;
   settings: AppSettings;
   exerciseNotes?: Record<string, string>;
@@ -73,6 +76,7 @@ export default function WorkoutSession({
   visible,
   draft: savedDraft,
   sessions,
+  customExercises = [],
   userName,
   settings,
   exerciseNotes,
@@ -110,7 +114,24 @@ export default function WorkoutSession({
   const exercise = isWarmup ? null : draft.exercises[exerciseIndex];
   const guideName = warmup?.guideName ?? exercise?.name ?? '';
   const name = warmup?.name ?? exercise?.name ?? '';
-  const guide = exerciseCatalog[guideName];
+  const customMatch = customExercises.find(c => c.name === guideName);
+  const guide =
+    exerciseCatalog[guideName] ??
+    (customMatch
+      ? {
+          id: `custom-${customMatch.name}`,
+          muscles: customMatch.muscles,
+          equipment: customMatch.equipment,
+          environments: customMatch.environments,
+          instructions: customMatch.instructions ?? ['Custom exercise added by you.'],
+          images: [],
+        }
+      : undefined);
+
+  const overload = useMemo(
+    () => (exercise ? suggestProgressiveOverload(exercise.name, sessions, guide?.equipment ?? '') : null),
+    [exercise, sessions, guide?.equipment]
+  );
 
   const previous = useMemo(
     () =>
@@ -193,6 +214,19 @@ export default function WorkoutSession({
     onChange({ ...draft, note: note.slice(0, 500) });
   }
 
+  function applyOverloadSuggestion() {
+    if (!exercise || !overload) return;
+    triggerHaptic('medium');
+    const next = deepClone(draft);
+    for (const s of next.exercises[exerciseIndex].sets) {
+      if (!s.done) {
+        s.weight = overload.suggestedWeightKg;
+        s.reps = overload.suggestedReps;
+      }
+    }
+    onChange(next);
+  }
+
   function completeWarmup() {
     const next = deepClone(draft);
     const toggled = !warmup!.done;
@@ -261,6 +295,8 @@ export default function WorkoutSession({
           triggerKey={restTriggerKey}
           defaultSeconds={settings.defaultRestSeconds}
           autoStart={settings.autoStartRestTimer}
+          soundEnabled={settings.restTimerSound ?? true}
+          exerciseName={exercise?.name}
         />
 
         <WorkoutEncouragement name={userName} completedSets={completedSets} activeIndex={active} />
@@ -493,6 +529,26 @@ export default function WorkoutSession({
                         PR: {formatWeight(priorRecord.bestWeightKg, unit)} × {priorRecord.bestWeightReps} · Est. 1RM:{' '}
                         {formatWeight(priorRecord.best1RMKg, unit)}
                       </Text>
+                    </View>
+                  ) : null}
+
+                  {overload ? (
+                    <View style={styles.coachCard}>
+                      <View style={styles.coachLeft}>
+                        <View style={styles.coachHead}>
+                          <Sparkles size={13} color={colors.lime} />
+                          <Text style={styles.coachTitle}>
+                            Coach ·{' '}
+                            {overload.kind === 'weight'
+                              ? `Try ${formatWeight(overload.suggestedWeightKg, unit)} × ${overload.suggestedReps}`
+                              : overload.headline}
+                          </Text>
+                        </View>
+                        <Text style={styles.coachSub}>{overload.detail}</Text>
+                      </View>
+                      <Pressable style={styles.coachApplyBtn} onPress={applyOverloadSuggestion}>
+                        <Text style={styles.coachApplyText}>Apply</Text>
+                      </Pressable>
                     </View>
                   ) : null}
 
@@ -1165,6 +1221,47 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.lime,
     fontWeight: '700',
+  },
+  coachCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: 12,
+    backgroundColor: 'rgba(199,250,101,0.08)',
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  coachLeft: {
+    flex: 1,
+    gap: 3,
+  },
+  coachHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  coachTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.lime,
+  },
+  coachSub: {
+    fontSize: 11,
+    color: '#c2cfb3',
+  },
+  coachApplyBtn: {
+    paddingHorizontal: 12,
+    minHeight: 34,
+    borderRadius: 9,
+    backgroundColor: colors.lime,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  coachApplyText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.limeInk,
   },
   carryNoteBox: {
     flexDirection: 'row',

@@ -26,20 +26,28 @@ export function createSelectedDraft(
   exercises: string[],
   sessions: Session[],
   date = new Date(),
-  custom = false
+  custom = false,
+  extraAllowedNames: string[] = []
 ): Draft {
-  const allowed = new Set([...Object.values(plans).flatMap(p => p.exercises), ...substitutionGroups.flat()]);
+  const allowed = new Set([
+    ...Object.values(plans).flatMap(p => p.exercises),
+    ...substitutionGroups.flat(),
+    ...extraAllowedNames,
+  ]);
+  const allCustomAllowed = new Set([...exerciseNames, ...extraAllowedNames]);
   if (
     (!custom && (!Object.prototype.hasOwnProperty.call(plans, name) || exercises.length !== 5)) ||
     !name.trim() ||
     exercises.length < 1 ||
     exercises.length > 12 ||
     new Set(exercises).size !== exercises.length ||
-    exercises.some(e => (custom ? !exerciseNames.includes(e) : !allowed.has(e)))
+    exercises.some(e => (custom ? !allCustomAllowed.has(e) : !allowed.has(e)))
   ) {
     throw new Error('Choose different supported exercises.');
   }
-  const draft: Draft = custom ? { name, exercises: [], activeIndex: 0 } : createDraft(name, sessions, date);
+  const draft: Draft = custom
+    ? { name, exercises: [], activeIndex: 0, startedAt: new Date().toISOString() }
+    : createDraft(name, sessions, date);
   return {
     ...draft,
     warmups: warmupsFor(name, exercises[0], exercises.every(n => homeExerciseNames.includes(n))),

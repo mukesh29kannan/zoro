@@ -1,28 +1,49 @@
 import React, { useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Check, ChevronDown, ChevronRight, Search, TrendingUp } from 'lucide-react-native';
-import { exerciseCatalog } from '../lib/exercise-catalog';
+import { Check, ChevronDown, ChevronRight, Plus, Search, Trash2, TrendingUp } from 'lucide-react-native';
+import { exerciseCatalog, type ExerciseGuide } from '../lib/exercise-catalog';
 import { exerciseInsights } from '../lib/programs';
 import { exerciseRecords } from '../lib/records';
-import type { Session } from '../lib/training';
+import type { CustomExercise, Session } from '../lib/training';
 import { formatVolume, formatWeight, kgToDisplay, type WeightUnit } from '../lib/units';
 import { ExercisePhotos } from './ExercisePhotos';
 import { TrendAreaChart } from './Charts';
 import SheetModal from './SheetModal';
 import { colors } from '../theme';
 
+export function buildMergedCatalog(customExercises: CustomExercise[] = []): Record<string, ExerciseGuide & { custom?: boolean }> {
+  const merged: Record<string, ExerciseGuide & { custom?: boolean }> = { ...exerciseCatalog };
+  for (const c of customExercises) {
+    merged[c.name] = {
+      id: `custom-${c.name}`,
+      muscles: c.muscles,
+      equipment: c.equipment,
+      environments: c.environments ?? ['gym'],
+      instructions: c.instructions?.length ? c.instructions : ['Custom exercise added by you.'],
+      images: [],
+      custom: true,
+    };
+  }
+  return merged;
+}
+
 export function ExerciseDetails({
   name,
   sessions,
+  customExercises = [],
   unit = 'kg',
+  onDeleteCustom,
   onClose,
 }: {
   name: string | null;
   sessions: Session[];
+  customExercises?: CustomExercise[];
   unit?: WeightUnit;
+  onDeleteCustom?: (name: string) => void;
   onClose: () => void;
 }) {
-  const guide = name ? exerciseCatalog[name] : undefined;
+  const mergedCatalog = useMemo(() => buildMergedCatalog(customExercises), [customExercises]);
+  const guide = name ? mergedCatalog[name] : undefined;
   const insights = useMemo(() => (name ? exerciseInsights(name, sessions) : null), [name, sessions]);
   const records = useMemo(() => (name ? exerciseRecords(name, sessions) : null), [name, sessions]);
 
@@ -57,7 +78,7 @@ export function ExerciseDetails({
               </View>
             ))}
           </View>
-          {guide ? (
+          {guide && !guide.custom ? (
             <Pressable
               style={styles.sourceLink}
               onPress={() =>
@@ -65,6 +86,18 @@ export function ExerciseDetails({
               }
             >
               <Text style={styles.sourceLinkText}>Photo & technique source · Free Exercise DB ↗</Text>
+            </Pressable>
+          ) : null}
+          {guide?.custom && onDeleteCustom && name ? (
+            <Pressable
+              style={styles.deleteCustomBtn}
+              onPress={() => {
+                onDeleteCustom(name);
+                onClose();
+              }}
+            >
+              <Trash2 size={14} color="#ff8e72" />
+              <Text style={styles.deleteCustomText}>Delete custom exercise</Text>
             </Pressable>
           ) : null}
         </View>
@@ -155,10 +188,14 @@ export function ExerciseGallery({
   onView,
   selected,
   onToggle,
+  customExercises = [],
+  onCreateCustom,
 }: {
   onView: (name: string) => void;
   selected?: string[];
   onToggle?: (name: string) => void;
+  customExercises?: CustomExercise[];
+  onCreateCustom?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [muscle, setMuscle] = useState('all');
@@ -167,7 +204,7 @@ export function ExerciseGallery({
   const [visibleCount, setVisibleCount] = useState(24);
   const [pickerKind, setPickerKind] = useState<'muscle' | 'equipment' | null>(null);
 
-  const entries = useMemo(() => Object.entries(exerciseCatalog), []);
+  const entries = useMemo(() => Object.entries(buildMergedCatalog(customExercises)), [customExercises]);
   const muscles = useMemo(() => [...new Set(entries.flatMap(([, g]) => g.muscles))].sort(), [entries]);
   const equipmentOptions = useMemo(() => [...new Set(entries.map(([, g]) => g.equipment))].sort(), [entries]);
 
@@ -241,9 +278,17 @@ export function ExerciseGallery({
         </Pressable>
       </View>
 
-      <Text style={styles.countText}>
-        {filtered.length} exercises · Tap a movement for photos, technique and your progress.
-      </Text>
+      <View style={styles.countRow}>
+        <Text style={styles.countText}>
+          {filtered.length} exercises · Tap a movement for photos, technique and progress.
+        </Text>
+        {onCreateCustom ? (
+          <Pressable style={styles.newExBtn} onPress={onCreateCustom}>
+            <Plus size={14} color={colors.limeInk} />
+            <Text style={styles.newExBtnText}>New</Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       <View style={styles.cardsList}>
         {filtered.slice(0, visibleCount).map(([name, g]) => {
@@ -390,10 +435,42 @@ const styles = StyleSheet.create({
     textTransform: 'capitalize',
     flex: 1,
   },
+  countRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   countText: {
+    flex: 1,
     fontSize: 12,
     color: colors.muted,
     lineHeight: 18,
+  },
+  newExBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    borderRadius: 11,
+    backgroundColor: colors.lime,
+  },
+  newExBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.limeInk,
+  },
+  deleteCustomBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+  },
+  deleteCustomText: {
+    fontSize: 12,
+    color: '#ff8e72',
+    fontWeight: '600',
   },
   cardsList: {
     gap: 10,

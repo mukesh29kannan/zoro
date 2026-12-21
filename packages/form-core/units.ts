@@ -11,6 +11,8 @@ export type AppSettings = {
   stepGoal: number;
   defaultRestSeconds: number;
   autoStartRestTimer: boolean;
+  restTimerSound?: boolean;
+  biometricLock?: boolean;
   barbellWeightKg: number;
   reminders?: ReminderSettings;
 };
@@ -20,6 +22,8 @@ export const defaultSettings: AppSettings = {
   stepGoal: 10000,
   defaultRestSeconds: 90,
   autoStartRestTimer: true,
+  restTimerSound: true,
+  biometricLock: false,
   barbellWeightKg: 20,
   reminders: {
     enabled: false,
@@ -46,6 +50,8 @@ export function resolveSettings(settings?: Partial<AppSettings>): AppSettings {
         ? settings.defaultRestSeconds
         : defaultSettings.defaultRestSeconds,
     autoStartRestTimer: settings?.autoStartRestTimer ?? defaultSettings.autoStartRestTimer,
+    restTimerSound: settings?.restTimerSound ?? true,
+    biometricLock: settings?.biometricLock ?? false,
     barbellWeightKg:
       typeof settings?.barbellWeightKg === 'number' &&
       Number.isFinite(settings.barbellWeightKg) &&
@@ -97,6 +103,8 @@ export function isAppSettings(value: unknown): value is AppSettings {
     s.defaultRestSeconds >= 15 &&
     s.defaultRestSeconds <= 600 &&
     typeof s.autoStartRestTimer === 'boolean' &&
+    (s.restTimerSound === undefined || typeof s.restTimerSound === 'boolean') &&
+    (s.biometricLock === undefined || typeof s.biometricLock === 'boolean') &&
     Number.isFinite(s.barbellWeightKg) &&
     s.barbellWeightKg >= 0 &&
     s.barbellWeightKg <= 50 &&

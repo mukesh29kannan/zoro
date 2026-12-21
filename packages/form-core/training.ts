@@ -8,6 +8,13 @@ export type SetLog = { reps: number; weight: number; done: boolean; tag?: SetTag
 export type ExerciseLog = { name: string; sets: SetLog[]; note?: string };
 export type WarmupLog = { name: string; dose: string; done: boolean; guideName: string; note: string };
 export type BodyWeightEntry = { date: string; weightKg: number };
+export type CustomExercise = {
+  name: string;
+  muscles: string[];
+  equipment: string;
+  environments?: string[];
+  instructions?: string[];
+};
 
 export type Draft = {
   name: string;
@@ -41,6 +48,7 @@ export type Store = {
   settings?: AppSettings;
   bodyWeightLog?: BodyWeightEntry[];
   exerciseNotes?: Record<string, string>;
+  customExercises?: CustomExercise[];
 };
 
 export const initialStore: Store = { version: 1, sessions: [], steps: {}, draft: null };
@@ -188,6 +196,31 @@ export function isStore(value: unknown): value is Store {
       Array.isArray(v.exerciseNotes) ||
       !Object.entries(v.exerciseNotes).every(
         ([k, note]) => typeof k === 'string' && k.length <= 150 && typeof note === 'string' && note.length <= 1000
+      ))
+  ) {
+    return false;
+  }
+
+  if (
+    v.customExercises !== undefined &&
+    (!Array.isArray(v.customExercises) ||
+      v.customExercises.length > 100 ||
+      !v.customExercises.every(
+        c =>
+          !!c &&
+          typeof c === 'object' &&
+          typeof c.name === 'string' &&
+          !!c.name.trim() &&
+          c.name.length <= 80 &&
+          Array.isArray(c.muscles) &&
+          c.muscles.length > 0 &&
+          c.muscles.length <= 5 &&
+          c.muscles.every(m => typeof m === 'string' && !!m.trim() && m.length <= 40) &&
+          typeof c.equipment === 'string' &&
+          !!c.equipment.trim() &&
+          c.equipment.length <= 50 &&
+          (c.instructions === undefined ||
+            (Array.isArray(c.instructions) && c.instructions.every(t => typeof t === 'string' && t.length <= 500)))
       ))
   ) {
     return false;

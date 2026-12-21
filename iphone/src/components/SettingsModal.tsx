@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { Bell, Check, Timer } from 'lucide-react-native';
+import { Bell, Check, Lock, Timer } from 'lucide-react-native';
 import { triggerHaptic } from '../lib/native-files';
 import type { Program } from '../lib/programs';
 import { syncTrainingReminders } from '../lib/reminders';
 import type { AppSettings, WeightUnit } from '../lib/units';
+import { authenticateBiometric } from './BiometricLockScreen';
 import SheetModal from './SheetModal';
 import { colors } from '../theme';
 
@@ -39,6 +40,8 @@ export default function SettingsModal({ visible, settings, program, userName, on
   const [stepGoalText, setStepGoalText] = useState(String(settings.stepGoal));
   const [restSec, setRestSec] = useState(settings.defaultRestSeconds);
   const [autoRest, setAutoRest] = useState(settings.autoStartRestTimer);
+  const [restSound, setRestSound] = useState(settings.restTimerSound ?? true);
+  const [bioLock, setBioLock] = useState(settings.biometricLock ?? false);
   const [barKg, setBarKg] = useState(settings.barbellWeightKg);
   const [remEnabled, setRemEnabled] = useState(settings.reminders?.enabled ?? false);
   const [remHour, setRemHour] = useState(settings.reminders?.hour ?? 18);
@@ -52,6 +55,8 @@ export default function SettingsModal({ visible, settings, program, userName, on
       setStepGoalText(String(settings.stepGoal));
       setRestSec(settings.defaultRestSeconds);
       setAutoRest(settings.autoStartRestTimer);
+      setRestSound(settings.restTimerSound ?? true);
+      setBioLock(settings.biometricLock ?? false);
       setBarKg(settings.barbellWeightKg);
       setRemEnabled(settings.reminders?.enabled ?? false);
       setRemHour(settings.reminders?.hour ?? 18);
@@ -72,6 +77,8 @@ export default function SettingsModal({ visible, settings, program, userName, on
       stepGoal: clampedSteps,
       defaultRestSeconds: restSec,
       autoStartRestTimer: autoRest,
+      restTimerSound: restSound,
+      biometricLock: bioLock,
       barbellWeightKg: barKg,
       reminders: {
         enabled: remEnabled,
@@ -176,6 +183,44 @@ export default function SettingsModal({ visible, settings, program, userName, on
               onValueChange={setAutoRest}
               trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
               thumbColor={autoRest ? colors.lime : '#a0a0a6'}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Play gym bell chime when rest ends</Text>
+            <Switch
+              value={restSound}
+              onValueChange={setRestSound}
+              trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
+              thumbColor={restSound ? colors.lime : '#a0a0a6'}
+            />
+          </View>
+        </View>
+
+        {/* Privacy / Biometric Lock */}
+        <View style={styles.section}>
+          <View style={styles.iconHeading}>
+            <Lock size={16} color={colors.lime} />
+            <Text style={styles.sectionTitle}>Privacy lock</Text>
+          </View>
+          <Text style={styles.muted}>
+            Require Face ID, Touch ID, fingerprint, or device passcode when opening FORM.
+          </Text>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Lock app with Face ID / Biometrics</Text>
+            <Switch
+              value={bioLock}
+              onValueChange={async val => {
+                if (val) {
+                  const ok = await authenticateBiometric('Confirm to enable FORM privacy lock');
+                  if (!ok) {
+                    setStatusMsg('Biometric authentication was not completed.');
+                    return;
+                  }
+                }
+                setBioLock(val);
+              }}
+              trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
+              thumbColor={bioLock ? colors.lime : '#a0a0a6'}
             />
           </View>
         </View>

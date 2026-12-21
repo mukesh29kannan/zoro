@@ -1,6 +1,7 @@
-import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { ArrowRight, Share2, Trophy } from 'lucide-react-native';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 import type { SessionPRBadge } from '../lib/records';
 import { formatWeight, type WeightUnit } from '../lib/units';
 import { colors } from '../theme';
@@ -15,6 +16,8 @@ type Props = {
   onClose: () => void;
 };
 
+const burstAngles = [0, 45, 90, 135, 180, 225, 270, 315];
+
 export default function CelebrationModal({
   visible,
   userName,
@@ -24,13 +27,52 @@ export default function CelebrationModal({
   onShare3D,
   onClose,
 }: Props) {
+  const reduced = useReducedMotion();
+  const scaleAnim = useRef(new Animated.Value(0.85)).current;
+  const burstAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!visible) return;
+    if (reduced) {
+      scaleAnim.setValue(1);
+      burstAnim.setValue(1);
+      return;
+    }
+    scaleAnim.setValue(0.75);
+    burstAnim.setValue(0);
+    Animated.parallel([
+      Animated.spring(scaleAnim, { toValue: 1, friction: 6, tension: 80, useNativeDriver: true }),
+      Animated.timing(burstAnim, { toValue: 1, duration: 850, easing: Easing.out(Easing.cubic), useNativeDriver: true }),
+    ]).start();
+  }, [visible, reduced, scaleAnim, burstAnim]);
+
   return (
     <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <View style={styles.iconCircle}>
-            <Trophy size={44} color={colors.lime} />
+        <Animated.View style={[styles.card, { transform: [{ scale: scaleAnim }] }]}>
+          <View style={styles.iconStage}>
+            {!reduced
+              ? burstAngles.map(deg => {
+                  const rad = (deg * Math.PI) / 180;
+                  const tx = burstAnim.interpolate({ inputRange: [0, 1], outputRange: [0, Math.cos(rad) * 62] });
+                  const ty = burstAnim.interpolate({ inputRange: [0, 1], outputRange: [0, Math.sin(rad) * 62] });
+                  const opacity = burstAnim.interpolate({ inputRange: [0, 0.25, 1], outputRange: [0, 1, 0] });
+                  return (
+                    <Animated.View
+                      key={deg}
+                      style={[
+                        styles.particle,
+                        { opacity, transform: [{ translateX: tx }, { translateY: ty }] },
+                      ]}
+                    />
+                  );
+                })
+              : null}
+            <View style={styles.iconCircle}>
+              <Trophy size={44} color={colors.lime} />
+            </View>
           </View>
+
           <Text style={styles.eyebrow}>YOU SHOWED UP. YOU DID THE WORK.</Text>
           <Text style={styles.title}>Stronger than yesterday.</Text>
           {userName ? <Text style={styles.personal}>Nice work, {userName}.</Text> : null}
@@ -62,7 +104,7 @@ export default function CelebrationModal({
             <Text style={styles.primaryText}>Keep the good energy</Text>
             <ArrowRight size={18} color={colors.limeInk} />
           </Pressable>
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );
@@ -87,6 +129,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 11,
   },
+  iconStage: {
+    width: 120,
+    height: 110,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  particle: {
+    position: 'absolute',
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: colors.lime,
+  },
   iconCircle: {
     width: 96,
     height: 96,
@@ -96,7 +151,6 @@ const styles = StyleSheet.create({
     borderColor: colors.limeBorder,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 4,
   },
   eyebrow: {
     fontSize: 9,

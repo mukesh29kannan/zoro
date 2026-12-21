@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BlurView } from 'expo-blur';
 import {
   Activity,
   ArrowDownToLine,
   ArrowRight,
+  Award,
   BookOpen,
   Check,
   ChevronDown,
@@ -15,10 +17,12 @@ import {
   Footprints,
   LayoutDashboard,
   Pencil,
+  Plus,
   RefreshCw,
   Settings,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Target,
   Trophy,
   UserRound,
@@ -26,7 +30,13 @@ import {
 } from 'lucide-react-native';
 import { useLocalStore } from '../hooks/useLocalStore';
 import { useNativeSteps } from '../hooks/useNativeSteps';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 import { serializeBackup } from '../lib/backup';
+import {
+  computeTieredAchievements,
+  computeWeeklyRecap,
+  type AchievementTierName,
+} from '../lib/coaching';
 import { generateId } from '../lib/id';
 import { shareJsonFile, triggerHaptic } from '../lib/native-files';
 import { mergeSensorSteps } from '../lib/native-steps';
@@ -34,7 +44,15 @@ import type { Profile } from '../lib/profile';
 import { activeProgram, type Preferences } from '../lib/programs';
 import { allPersonalRecords, detectSessionPRs, type SessionPRBadge } from '../lib/records';
 import { syncTrainingReminders } from '../lib/reminders';
-import { dateKey, plans, upsertBodyWeight, volume, weeklyExercises, type Session } from '../lib/training';
+import {
+  dateKey,
+  plans,
+  upsertBodyWeight,
+  volume,
+  weeklyExercises,
+  type CustomExercise,
+  type Session,
+} from '../lib/training';
 import {
   formatVolume,
   formatVolumeNumber,
@@ -43,13 +61,18 @@ import {
   resolveSettings,
   type AppSettings,
 } from '../lib/units';
+import { syncWidgetSnapshot } from '../lib/widget-sync';
 import { createSelectedDraft } from '../lib/workout-selection';
+import BiometricLockScreen from './BiometricLockScreen';
 import BodyWeightCard from './BodyWeightCard';
 import CelebrationModal from './CelebrationModal';
 import { MiniStepBars, StepRing, TrendAreaChart } from './Charts';
 import ConsistencyHeatmap from './ConsistencyHeatmap';
+import CustomExerciseModal from './CustomExerciseModal';
 import DataTransfer from './DataTransfer';
-import { ExerciseDetails, ExerciseGallery } from './ExerciseLibrary';
+import { buildMergedCatalog, ExerciseDetails, ExerciseGallery } from './ExerciseLibrary';
+import FreestyleWorkoutModal from './FreestyleWorkoutModal';
+import MuscleHeatmapCard from './MuscleHeatmapCard';
 import NativeActivityCard from './NativeActivityCard';
 import ProfileEditor from './ProfileEditor';
 import ProgramSetup from './ProgramSetup';
@@ -57,9 +80,18 @@ import SessionEditorModal from './SessionEditorModal';
 import SettingsModal from './SettingsModal';
 import ShareWorkoutCard3D from './ShareWorkoutCard3D';
 import SheetModal from './SheetModal';
+import WeeklyRecapCard3D from './WeeklyRecapCard3D';
 import WorkoutSelection from './WorkoutSelection';
 import WorkoutSession from './WorkoutSession';
 import { colors } from '../theme';
+
+const tierColors: Record<AchievementTierName, string> = {
+  Locked: '#7c8475',
+  Bronze: '#cd8c52',
+  Silver: '#b8c0cc',
+  Gold: '#f2c94c',
+  Platinum: colors.lime,
+};
 
 const tabs = [
   { name: 'Overview', icon: LayoutDashboard },
@@ -73,6 +105,7 @@ type TabName = (typeof tabs)[number]['name'];
 
 export default function FitnessApp() {
   const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
   const { data, update, updateWith, restore, reload, ready, error, saving, blocked, protectedRaw } = useLocalStore();
 
   const [tab, setTab] = useState<TabName>('Overview');
@@ -80,6 +113,11 @@ export default function FitnessApp() {
   const [planOpen, setPlanOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [customExerciseOpen, setCustomExerciseOpen] = useState(false);
+  const [freestyleOpen, setFreestyleOpen] = useState(false);
+  const [recapOpen, setRecapOpen] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [navWidth, setNavWidth] = useState(0);
   const [viewExercise, setViewExercise] = useState<string | null>(null);
   const [editingSession, setEditingSession] = useState<Session | null>(null);
   const [shareTarget, setShareTarget] = useState<{ session: Session; prs: SessionPRBadge[] } | null>(null);
@@ -92,13 +130,30 @@ export default function FitnessApp() {
 
   const mainScrollRef = useRef<ScrollView>(null);
   const selectionY = useRef<number>(0);
+  const initialLockChecked = useRef(false);
+  const lastAppState = useRef(AppState.currentState);
+  const tabFade = useRef(new Animated.Value(1)).current;
+  const pillX = useRef(new Animated.Value(0)).current;
 
   const settings = useMemo(() => resolveSettings(data.settings), [data.settings]);
+  const biometricLockRef = useRef(Boolean(settings.biometricLock));
+  biometricLockRef.current = Boolean(settings.biometricLock);
+
   const unit = settings.weightUnit;
   const stepGoal = settings.stepGoal;
+  const customExercises = data.customExercises ?? [];
 
   const today = dateKey(now);
   const steps = data.steps[today] ?? 0;
+
+  const mergedCatalog = useMemo(() => buildMergedCatalog(customExercises), [customExercises]);
+  const muscleLookup = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(mergedCatalog).map(([name, guide]) => [name, guide.muscles])
+      ),
+    [mergedCatalog]
+  );
 
   const handleStepsSynced = useCallback(
     (incoming: Record<string, number>) => {
@@ -120,10 +175,24 @@ export default function FitnessApp() {
   });
 
   useEffect(() => {
+    if (!ready || initialLockChecked.current) return;
+    initialLockChecked.current = true;
+    if (settings.biometricLock) {
+      setLocked(true);
+    }
+  }, [ready, settings.biometricLock]);
+
+  useEffect(() => {
     const refresh = () => setNow(new Date());
     const timer = setInterval(refresh, 30000);
     const sub = AppState.addEventListener('change', state => {
-      if (state === 'active') refresh();
+      if (state === 'active') {
+        refresh();
+        if (lastAppState.current === 'background' && biometricLockRef.current) {
+          setLocked(true);
+        }
+      }
+      lastAppState.current = state;
     });
     return () => {
       clearInterval(timer);
@@ -137,12 +206,42 @@ export default function FitnessApp() {
       setCelebrationState(null);
       setEditingSession(null);
       setShareTarget(null);
+      setFreestyleOpen(false);
+      setCustomExerciseOpen(false);
     }
   }, [blocked]);
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ y: 0, animated: false });
-  }, [tab, data.preferences?.programId]);
+    if (reduced) {
+      tabFade.setValue(1);
+      return;
+    }
+    tabFade.setValue(0.84);
+    Animated.timing(tabFade, {
+      toValue: 1,
+      duration: 200,
+      useNativeDriver: true,
+    }).start();
+  }, [tab, data.preferences?.programId, reduced, tabFade]);
+
+  const tabIndex = tabs.findIndex(t => t.name === tab);
+  const pillInnerWidth = Math.max(0, (navWidth - 12) / tabs.length);
+
+  useEffect(() => {
+    if (pillInnerWidth <= 0) return;
+    const targetX = tabIndex * pillInnerWidth;
+    if (reduced) {
+      pillX.setValue(targetX);
+      return;
+    }
+    Animated.spring(pillX, {
+      toValue: targetX,
+      friction: 9,
+      tension: 110,
+      useNativeDriver: true,
+    }).start();
+  }, [tabIndex, pillInnerWidth, reduced, pillX]);
 
   const dayIndex = (now.getDay() + 6) % 7;
   const program = activeProgram(data.preferences);
@@ -185,22 +284,34 @@ export default function FitnessApp() {
 
   const weekStepsTotal = chart.reduce((sum, d) => sum + d.steps, 0);
 
-  const badges = [
-    { name: 'First rep', detail: 'Complete your first workout', icon: Zap, earned: data.sessions.length >= 1 },
-    {
-      name: 'In your stride',
-      detail: `Reach ${stepGoal.toLocaleString()} steps in a day`,
-      icon: Footprints,
-      earned: Object.values(data.steps).some(s => s >= stepGoal),
-    },
-    { name: 'Consistency club', detail: 'Complete 5 workouts', icon: Flame, earned: data.sessions.length >= 5 },
-    {
-      name: 'Heavy hitter',
-      detail: `Lift ${formatVolume(10000, unit)} total volume`,
-      icon: Trophy,
-      earned: totalVolume >= 10000,
-    },
-  ];
+  const tieredAchievements = useMemo(
+    () => computeTieredAchievements(data.sessions, data.steps, stepGoal, muscleLookup, now),
+    [data.sessions, data.steps, stepGoal, muscleLookup, now]
+  );
+  const unlockedAchievements = tieredAchievements.filter(a => a.tierIndex > 0).length;
+
+  const weeklyRecap = useMemo(
+    () =>
+      computeWeeklyRecap(
+        data.sessions,
+        data.steps,
+        stepGoal,
+        program.days.filter(Boolean).length,
+        muscleLookup,
+        now
+      ),
+    [data.sessions, data.steps, stepGoal, program.days, muscleLookup, now]
+  );
+
+  useEffect(() => {
+    if (!ready) return;
+    void syncWidgetSnapshot({
+      workout,
+      programName: program.name,
+      steps,
+      stepGoal,
+    });
+  }, [ready, workout, program.name, steps, stepGoal]);
 
   function scrollToSelection(view: 'single' | 'all' = 'single') {
     setSessionView(view);
@@ -213,10 +324,46 @@ export default function FitnessApp() {
 
   function proceedWorkout(exercises: string[]) {
     if (blocked) return;
-    const draft = createSelectedDraft(workout, exercises, data.sessions, new Date(), program.id !== 'hybrid');
+    const draft = createSelectedDraft(
+      workout,
+      exercises,
+      data.sessions,
+      new Date(),
+      program.id !== 'hybrid',
+      customExercises.map(c => c.name)
+    );
     draft.startedAt = new Date().toISOString();
     update({ ...data, draft });
     setLogging(true);
+  }
+
+  function startFreestyleWorkout(sessionName: string, exercises: string[]) {
+    if (blocked) return;
+    const draft = createSelectedDraft(
+      sessionName,
+      exercises,
+      data.sessions,
+      new Date(),
+      true,
+      customExercises.map(c => c.name)
+    );
+    draft.startedAt = new Date().toISOString();
+    update({ ...data, draft });
+    setLogging(true);
+  }
+
+  function addCustomExercise(ex: CustomExercise) {
+    if (blocked) return;
+    update({ ...data, customExercises: [...customExercises, ex] });
+  }
+
+  function deleteCustomExercise(name: string) {
+    if (blocked) return;
+    update({
+      ...data,
+      customExercises: customExercises.filter(c => c.name !== name),
+    });
+    setViewExercise(null);
   }
 
   function resumeWorkout() {
@@ -262,6 +409,9 @@ export default function FitnessApp() {
     setProfileOpen(false);
     setBackupOpen(false);
     setSettingsOpen(false);
+    setCustomExerciseOpen(false);
+    setFreestyleOpen(false);
+    setRecapOpen(false);
     setTab('Overview');
     return true;
   }
@@ -419,8 +569,13 @@ export default function FitnessApp() {
 
   return (
     <View style={styles.root}>
-      {/* Sticky Top Header */}
+      {/* Sticky Glassmorphism Top Header */}
       <View style={[styles.topbar, { paddingTop: Math.max(insets.top, 10) }]}>
+        <BlurView
+          intensity={Platform.OS === 'ios' ? 54 : 38}
+          tint="dark"
+          style={StyleSheet.absoluteFill}
+        />
         <View style={styles.brandRow}>
           <Text style={styles.brand}>
             f<Text style={{ color: colors.lime }}>o</Text>rm
@@ -471,6 +626,7 @@ export default function FitnessApp() {
         ]}
         showsVerticalScrollIndicator={false}
       >
+        <Animated.View style={[styles.tabContentWrap, { opacity: tabFade }]}>
         {/* Page Heading */}
         <View style={styles.pageHeading}>
           <View style={styles.eyebrowRow}>
@@ -517,7 +673,13 @@ export default function FitnessApp() {
           </View>
         ) : null}
 
-        {tab === 'Library' ? <ExerciseGallery onView={setViewExercise} /> : null}
+        {tab === 'Library' ? (
+          <ExerciseGallery
+            customExercises={customExercises}
+            onCreateCustom={canEdit ? () => setCustomExerciseOpen(true) : undefined}
+            onView={setViewExercise}
+          />
+        ) : null}
 
         {tab === 'Overview' || tab === 'Training' ? (
           <>
@@ -642,6 +804,18 @@ export default function FitnessApp() {
                 <ChevronRight size={15} color="#d8eac4" />
               </Pressable>
 
+              <Pressable
+                style={[styles.freestyleHeroBtn, !canEdit && styles.disabled]}
+                disabled={!canEdit}
+                onPress={() => {
+                  triggerHaptic('light');
+                  setFreestyleOpen(true);
+                }}
+              >
+                <Plus size={15} color={colors.lime} />
+                <Text style={styles.freestyleHeroText}>Start freestyle workout</Text>
+              </Pressable>
+
               <View style={styles.heroFooter}>
                 <View style={styles.eyebrowRow}>
                   <View style={styles.liveDot} />
@@ -731,11 +905,13 @@ export default function FitnessApp() {
               />
               <StatCard
                 label="ACHIEVEMENTS"
-                value={String(badges.filter(b => b.earned).length).padStart(2, '0')}
-                suffix="/ 4"
-                note="Milestones"
+                value={String(unlockedAchievements).padStart(2, '0')}
+                suffix={`/ ${tieredAchievements.length}`}
+                note="Tiered badges"
               />
             </View>
+
+            <MuscleHeatmapCard sessions={data.sessions} muscleLookup={muscleLookup} />
           </>
         ) : null}
 
@@ -953,34 +1129,113 @@ export default function FitnessApp() {
         ) : null}
 
         {tab === 'Achievements' || tab === 'Overview' ? (
-          <View style={styles.achievementSection}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.panelTitle}>Little wins. Big energy.</Text>
-              {tab !== 'Achievements' ? (
-                <Pressable style={styles.textBtnInline} onPress={() => setTab('Achievements')}>
-                  <Text style={styles.textBtnLabel}>All achievements</Text>
-                  <ArrowRight size={14} color={colors.lime} />
-                </Pressable>
-              ) : null}
-            </View>
-            <View style={styles.badgeGrid}>
-              {badges.map(b => {
-                const Icon = b.icon;
-                return (
-                  <View key={b.name} style={[styles.badgeCard, b.earned && styles.badgeEarned]}>
-                    <View style={[styles.badgeIcon, b.earned && styles.badgeIconEarned]}>
-                      <Icon size={22} color={b.earned ? colors.lime : '#b3b8a9'} />
+          <>
+            {/* 3D Weekly Wrapped Recap Banner */}
+            <Pressable
+              style={styles.recapBanner}
+              onPress={() => {
+                triggerHaptic('light');
+                setRecapOpen(true);
+              }}
+            >
+              <View style={styles.recapIconBox}>
+                <Sparkles size={20} color={colors.lime} />
+              </View>
+              <View style={styles.flex1}>
+                <Text style={styles.recapEyebrow}>WEEKLY WRAPPED · {weeklyRecap.rangeLabel.toUpperCase()}</Text>
+                <Text style={styles.recapTitle}>Your 3D Weekly Recap Card</Text>
+                <Text style={styles.recapSub}>
+                  {weeklyRecap.workoutsCount} workout{weeklyRecap.workoutsCount === 1 ? '' : 's'} ·{' '}
+                  {formatVolume(weeklyRecap.volumeKg, unit)} · {weeklyRecap.totalSteps.toLocaleString()} steps
+                </Text>
+              </View>
+              <ChevronRight size={18} color={colors.lime} />
+            </Pressable>
+
+            <View style={styles.achievementSection}>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.panelTitle}>Tiered milestones</Text>
+                {tab !== 'Achievements' ? (
+                  <Pressable style={styles.textBtnInline} onPress={() => setTab('Achievements')}>
+                    <Text style={styles.textBtnLabel}>All {tieredAchievements.length}</Text>
+                    <ArrowRight size={14} color={colors.lime} />
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={styles.badgeGrid}>
+                {(tab === 'Achievements' ? tieredAchievements : tieredAchievements.slice(0, 4)).map(a => {
+                  const earned = a.tierIndex > 0;
+                  const accent = tierColors[a.tier];
+                  const isTonnage = a.id === 'tonnage-club';
+                  const displayCurrent = isTonnage
+                    ? Math.round(kgToDisplay(a.current, unit)).toLocaleString()
+                    : a.current.toLocaleString();
+                  const displayTarget = isTonnage
+                    ? Math.round(kgToDisplay(a.nextTarget, unit)).toLocaleString()
+                    : a.nextTarget.toLocaleString();
+                  const displayUnit = isTonnage ? unit : a.unit;
+                  const Icon =
+                    a.id === 'iron-habit'
+                      ? Zap
+                      : a.id === 'daily-stride' || a.id === 'consistent-mover'
+                        ? Footprints
+                        : a.id === 'weekly-warrior' || a.id === 'complete-athlete'
+                          ? Flame
+                          : a.id === 'pr-hunter'
+                            ? Award
+                            : Trophy;
+
+                  return (
+                    <View
+                      key={a.id}
+                      style={[
+                        styles.badgeCard,
+                        earned && styles.badgeEarned,
+                        earned && { borderColor: `${accent}55` },
+                      ]}
+                    >
+                      <View style={styles.badgeTopRow}>
+                        <View
+                          style={[
+                            styles.badgeIcon,
+                            earned && { backgroundColor: `${accent}22` },
+                          ]}
+                        >
+                          <Icon size={20} color={earned ? accent : '#9ea596'} />
+                        </View>
+                        <View
+                          style={[
+                            styles.tierPill,
+                            { borderColor: `${accent}66`, backgroundColor: `${accent}18` },
+                          ]}
+                        >
+                          <Text style={[styles.tierPillText, { color: accent }]}>
+                            {a.tier.toUpperCase()}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.badgeName}>{a.name}</Text>
+                      <Text style={styles.badgeDetail}>{a.detail}</Text>
+                      <View style={styles.progressTrack}>
+                        <View
+                          style={[
+                            styles.progressFill,
+                            {
+                              width: `${Math.max(4, Math.round(a.progress * 100))}%`,
+                              backgroundColor: accent,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Text style={styles.progressText}>
+                        {displayCurrent} / {displayTarget} {displayUnit}
+                      </Text>
                     </View>
-                    <Text style={styles.badgeName}>{b.name}</Text>
-                    <Text style={styles.badgeDetail}>{b.detail}</Text>
-                    <Text style={[styles.badgeStatus, b.earned && { color: colors.lime }]}>
-                      {b.earned ? 'UNLOCKED' : 'IN PROGRESS'}
-                    </Text>
-                  </View>
-                );
-              })}
+                  );
+                })}
+              </View>
             </View>
-          </View>
+          </>
         ) : null}
 
         {tab === 'Training' ? (
@@ -997,29 +1252,52 @@ export default function FitnessApp() {
           </View>
           <Text style={styles.footerCredit}>Created by Mukesh Kannan for free</Text>
         </View>
+        </Animated.View>
       </ScrollView>
 
-      {/* Floating Frosted Bottom Navigation */}
-      <View style={[styles.mobileNav, { bottom: Math.max(insets.bottom, 10) }]}>
-        {tabs.map(t => {
-          const Icon = t.icon;
-          const active = tab === t.name;
-          return (
-            <Pressable
-              key={t.name}
-              style={[styles.navBtn, active && styles.navBtnActive]}
-              onPress={() => {
-                triggerHaptic('light');
-                setTab(t.name);
-              }}
-            >
-              <Icon size={19} color={active ? colors.lime : '#b2b2ba'} />
-              <Text style={[styles.navLabel, active && styles.navLabelActive]} numberOfLines={1}>
-                {t.name}
-              </Text>
-            </Pressable>
-          );
-        })}
+      {/* Floating Glassmorphism Bottom Navigation with Sliding Spring Pill */}
+      <View style={[styles.mobileNavShell, { bottom: Math.max(insets.bottom, 10) }]}>
+        <View
+          style={styles.mobileNav}
+          onLayout={e => setNavWidth(e.nativeEvent.layout.width)}
+        >
+          <BlurView
+            intensity={Platform.OS === 'ios' ? 62 : 44}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+          {pillInnerWidth > 0 ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.navActivePill,
+                {
+                  width: pillInnerWidth,
+                  transform: [{ translateX: pillX }],
+                },
+              ]}
+            />
+          ) : null}
+          {tabs.map(t => {
+            const Icon = t.icon;
+            const active = tab === t.name;
+            return (
+              <Pressable
+                key={t.name}
+                style={styles.navBtn}
+                onPress={() => {
+                  triggerHaptic('light');
+                  setTab(t.name);
+                }}
+              >
+                <Icon size={19} color={active ? colors.lime : '#b2b2ba'} />
+                <Text style={[styles.navLabel, active && styles.navLabelActive]} numberOfLines={1}>
+                  {t.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {/* Sheets & Modals */}
@@ -1061,8 +1339,33 @@ export default function FitnessApp() {
       <ExerciseDetails
         name={viewExercise}
         sessions={data.sessions}
+        customExercises={customExercises}
         unit={unit}
+        onDeleteCustom={canEdit ? deleteCustomExercise : undefined}
         onClose={() => setViewExercise(null)}
+      />
+
+      <CustomExerciseModal
+        visible={customExerciseOpen}
+        existingCustom={customExercises}
+        onClose={() => setCustomExerciseOpen(false)}
+        onCreate={addCustomExercise}
+      />
+
+      <FreestyleWorkoutModal
+        visible={freestyleOpen}
+        customExercises={customExercises}
+        onClose={() => setFreestyleOpen(false)}
+        onViewExercise={setViewExercise}
+        onStart={startFreestyleWorkout}
+      />
+
+      <WeeklyRecapCard3D
+        visible={recapOpen}
+        recap={weeklyRecap}
+        userName={data.profile?.name}
+        unit={unit}
+        onClose={() => setRecapOpen(false)}
       />
 
       <SessionEditorModal
@@ -1078,6 +1381,7 @@ export default function FitnessApp() {
           visible={logging}
           draft={data.draft}
           sessions={data.sessions}
+          customExercises={customExercises}
           userName={data.profile?.name}
           settings={settings}
           exerciseNotes={data.exerciseNotes}
@@ -1114,6 +1418,10 @@ export default function FitnessApp() {
         unit={unit}
         onClose={() => setShareTarget(null)}
       />
+
+      {locked ? (
+        <BiometricLockScreen userName={data.profile?.name} onUnlock={() => setLocked(false)} />
+      ) : null}
     </View>
   );
 }
@@ -1173,9 +1481,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 18,
     paddingBottom: 12,
-    backgroundColor: 'rgba(22, 22, 24, 0.94)',
+    backgroundColor: 'rgba(22, 22, 24, 0.68)',
     borderBottomWidth: 1,
-    borderBottomColor: colors.border,
+    borderBottomColor: 'rgba(255,255,255,0.1)',
+    overflow: 'hidden',
   },
   brandRow: {
     flexDirection: 'row',
@@ -1217,6 +1526,8 @@ const styles = StyleSheet.create({
   mainContent: {
     paddingHorizontal: 16,
     paddingTop: 20,
+  },
+  tabContentWrap: {
     gap: 16,
   },
   pageHeading: {
@@ -1447,6 +1758,22 @@ const styles = StyleSheet.create({
     color: '#d8eac4',
     fontSize: 13,
     fontWeight: '600',
+  },
+  freestyleHeroBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    minHeight: 42,
+    borderRadius: 13,
+    backgroundColor: 'rgba(199,250,101,0.09)',
+    borderWidth: 1,
+    borderColor: 'rgba(199,250,101,0.22)',
+  },
+  freestyleHeroText: {
+    color: colors.lime,
+    fontSize: 12.5,
+    fontWeight: '700',
   },
   heroFooter: {
     flexDirection: 'row',
@@ -1737,6 +2064,43 @@ const styles = StyleSheet.create({
     letterSpacing: 0.7,
     color: '#b4c89e',
   },
+  recapBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 22,
+    padding: 16,
+    backgroundColor: '#1f281a',
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  recapIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recapEyebrow: {
+    fontSize: 8.5,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    color: colors.lime,
+  },
+  recapTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+    marginTop: 2,
+  },
+  recapSub: {
+    fontSize: 11,
+    color: '#aeb9a2',
+    marginTop: 2,
+  },
   achievementSection: {
     gap: 12,
   },
@@ -1751,40 +2115,65 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 22,
-    padding: 16,
+    padding: 15,
     gap: 8,
   },
   badgeEarned: {
-    backgroundColor: '#20291b',
+    backgroundColor: '#20271c',
     borderColor: colors.limeBorder,
   },
+  badgeTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+  },
   badgeIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 40,
+    height: 40,
+    borderRadius: 13,
     backgroundColor: 'rgba(255,255,255,0.06)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  badgeIconEarned: {
-    backgroundColor: colors.limeSoft,
+  tierPill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  tierPillText: {
+    fontSize: 7.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
   },
   badgeName: {
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '700',
     color: colors.text,
   },
   badgeDetail: {
-    fontSize: 11,
+    fontSize: 10.5,
     color: colors.muted,
-    lineHeight: 16,
+    lineHeight: 15,
+    minHeight: 30,
   },
-  badgeStatus: {
-    fontSize: 8.5,
-    fontWeight: '700',
-    letterSpacing: 1,
-    color: '#7d8c6c',
+  progressTrack: {
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    overflow: 'hidden',
     marginTop: 2,
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  progressText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: '#9aa58e',
+    fontVariant: ['tabular-nums'],
   },
   textBtn: {
     flexDirection: 'row',
@@ -1827,22 +2216,36 @@ const styles = StyleSheet.create({
     color: '#8f9b83',
     fontWeight: '600',
   },
-  mobileNav: {
+  mobileNavShell: {
     position: 'absolute',
     left: 12,
     right: 12,
-    flexDirection: 'row',
-    backgroundColor: 'rgba(38, 38, 40, 0.94)',
     borderRadius: 28,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.14)',
-    paddingHorizontal: 6,
-    paddingVertical: 6,
     shadowColor: '#000',
     shadowOpacity: 0.45,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },
     elevation: 10,
+  },
+  mobileNav: {
+    flexDirection: 'row',
+    backgroundColor: 'rgba(32, 32, 36, 0.58)',
+    borderRadius: 28,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    overflow: 'hidden',
+  },
+  navActivePill: {
+    position: 'absolute',
+    top: 6,
+    bottom: 6,
+    left: 6,
+    borderRadius: 20,
+    backgroundColor: 'rgba(199,250,101,0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(199,250,101,0.28)',
   },
   navBtn: {
     flex: 1,
@@ -1852,11 +2255,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
     paddingVertical: 4,
-  },
-  navBtnActive: {
-    backgroundColor: 'rgba(199,250,101,0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(199,250,101,0.20)',
   },
   navLabel: {
     fontSize: 9,

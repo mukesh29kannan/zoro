@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowRight, Check, UserRound } from 'lucide-react-native';
+import { ArrowRight, Calendar, Check, UserRound, X } from 'lucide-react-native';
 import { isProfile, profileFacts, type Profile } from '../lib/profile';
 import { dateKey, type Store } from '../lib/training';
 import { triggerHaptic } from '../lib/native-files';
@@ -23,6 +24,21 @@ export function ProfileSummary({ profile }: { profile?: Profile }) {
   );
 }
 
+function parseDobToDate(dob: string): Date {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+    const [y, m, d] = dob.split('-').map(Number);
+    const parsed = new Date(y, m - 1, d);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+  return new Date(1998, 0, 1);
+}
+
+function formatDobLabel(dob: string): string {
+  if (!dob) return 'Select date of birth';
+  const d = parseDobToDate(dob);
+  return `${d.toLocaleDateString('en', { month: 'long', day: 'numeric', year: 'numeric' })} (${dob})`;
+}
+
 type Props = {
   profile?: Profile;
   onSave: (profile: Profile) => void;
@@ -35,9 +51,19 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
   const insets = useSafeAreaInsets();
   const [name, setName] = useState(profile?.name ?? '');
   const [dob, setDob] = useState(profile?.dob ?? '');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [height, setHeight] = useState(profile?.heightCm?.toString() ?? '');
   const [weight, setWeight] = useState(profile?.weightKg?.toString() ?? '');
   const [error, setError] = useState('');
+
+  function onDateChange(event: DateTimePickerEvent, selectedDate?: Date) {
+    if (Platform.OS === 'android') {
+      setPickerOpen(false);
+    }
+    if (event.type === 'dismissed' || !selectedDate) return;
+    triggerHaptic('light');
+    setDob(dateKey(selectedDate));
+  }
 
   function handleSave() {
     const trimmedDob = dob.trim();
@@ -51,7 +77,7 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
     };
     if (!isProfile(next)) {
       setError(
-        `Enter your name and check the optional details. Use a real birth date (YYYY-MM-DD, 1900-01-01 to ${dateKey()}), height from 30–275 cm and weight from 2–700 kg.`
+        `Enter your name and check the optional details. Use a real birth date up to ${dateKey()}, height from 30–275 cm and weight from 2–700 kg.`
       );
       return;
     }
@@ -106,19 +132,57 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
 
         <View style={styles.field}>
           <View style={styles.labelRow}>
-            <Text style={styles.label}>Date of birth (YYYY-MM-DD)</Text>
+            <Text style={styles.label}>Date of birth</Text>
             <Text style={styles.optTag}>Optional</Text>
           </View>
-          <TextInput
-            style={styles.input}
-            placeholder="e.g. 1998-06-15"
-            placeholderTextColor="#6e6e75"
-            value={dob}
-            onChangeText={setDob}
-            keyboardType="numbers-and-punctuation"
-            autoCapitalize="none"
-            maxLength={10}
-          />
+          <View style={styles.dobRow}>
+            <Pressable
+              style={[styles.dobButton, pickerOpen && styles.dobButtonOpen]}
+              onPress={() => {
+                triggerHaptic('light');
+                if (!dob) setDob('1998-01-01');
+                setPickerOpen(v => !v);
+              }}
+            >
+              <Calendar size={17} color={dob ? colors.lime : colors.muted} />
+              <Text style={[styles.dobText, !dob && styles.dobPlaceholder]} numberOfLines={1}>
+                {formatDobLabel(dob)}
+              </Text>
+            </Pressable>
+            {dob ? (
+              <Pressable
+                style={styles.clearDobBtn}
+                accessibilityLabel="Clear date of birth"
+                onPress={() => {
+                  setDob('');
+                  setPickerOpen(false);
+                }}
+              >
+                <X size={16} color={colors.muted} />
+              </Pressable>
+            ) : null}
+          </View>
+
+          {pickerOpen ? (
+            <View style={styles.pickerWrap}>
+              <DateTimePicker
+                value={parseDobToDate(dob)}
+                mode="date"
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                themeVariant="dark"
+                textColor={colors.text}
+                maximumDate={new Date()}
+                minimumDate={new Date(1900, 0, 1)}
+                onChange={onDateChange}
+              />
+              {Platform.OS === 'ios' ? (
+                <Pressable style={styles.donePickerBtn} onPress={() => setPickerOpen(false)}>
+                  <Check size={15} color={colors.limeInk} />
+                  <Text style={styles.donePickerText}>Done</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.measureRow}>
@@ -282,6 +346,67 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     color: colors.text,
     fontSize: 16,
+  },
+  dobRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+  },
+  dobButton: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    borderRadius: 12,
+    minHeight: 48,
+    paddingHorizontal: 14,
+  },
+  dobButtonOpen: {
+    borderColor: colors.limeBorder,
+  },
+  dobText: {
+    color: colors.text,
+    fontSize: 15,
+    flex: 1,
+  },
+  dobPlaceholder: {
+    color: '#6e6e75',
+  },
+  clearDobBtn: {
+    width: 44,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pickerWrap: {
+    borderRadius: 16,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: 10,
+    gap: 8,
+    overflow: 'hidden',
+  },
+  donePickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 42,
+    borderRadius: 12,
+    backgroundColor: colors.lime,
+  },
+  donePickerText: {
+    color: colors.limeInk,
+    fontSize: 13,
+    fontWeight: '700',
   },
   optHeading: {
     flexDirection: 'row',
