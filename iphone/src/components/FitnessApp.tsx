@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Activity,
@@ -82,8 +82,12 @@ export default function FitnessApp() {
     [updateWith]
   );
 
+  const today = dateKey(now);
+  const steps = data.steps[today] ?? 0;
+
   const stepSensor = useNativeSteps({
     enabled: ready && !blocked,
+    todaySavedSteps: steps,
     onSync: handleStepsSynced,
   });
 
@@ -113,7 +117,6 @@ export default function FitnessApp() {
     mainScrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [tab, data.preferences?.programId]);
 
-  const today = dateKey(now);
   const dayIndex = (now.getDay() + 6) % 7;
   const program = activeProgram(data.preferences);
   const schedule = program.days.map(d => d?.name ?? 'Rest');
@@ -131,7 +134,6 @@ export default function FitnessApp() {
       ? weeklyExercises(workout, now)
       : workoutDay.exercises;
   const canEdit = ready && !blocked;
-  const steps = data.steps[today] ?? 0;
 
   const weekStart = new Date(now);
   weekStart.setDate(now.getDate() - dayIndex);
@@ -564,10 +566,12 @@ export default function FitnessApp() {
                   <MiniStepBars data={chart} />
                   <Text style={styles.manualNote}>
                     {stepSensor.status === 'tracking'
-                      ? 'Auto-tracked via iPhone Motion & Fitness'
+                      ? Platform.OS === 'android'
+                        ? 'Auto-tracked via Android step sensor'
+                        : 'Auto-tracked via iPhone Motion & Fitness'
                       : stepSensor.status === 'denied'
-                        ? 'Motion access needed · see Activity card'
-                        : 'Automatic on iPhone motion sensor'}
+                        ? 'Activity access needed · see Activity card'
+                        : 'Automatic on phone motion sensor'}
                   </Text>
                 </View>
               </View>
@@ -639,7 +643,7 @@ export default function FitnessApp() {
                   </Text>
                   <Text style={styles.muted}>
                     {tab === 'Activity'
-                      ? 'Daily steps · tracked automatically on iPhone'
+                      ? 'Daily steps · tracked automatically on your phone'
                       : 'Training volume · last 7 days'}
                   </Text>
                 </View>

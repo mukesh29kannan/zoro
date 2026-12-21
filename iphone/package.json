@@ -6,8 +6,11 @@
   "scripts": {
     "start": "expo start",
     "ios": "expo run:ios",
+    "android": "expo run:android",
     "prebuild:ios": "expo prebuild --platform ios --clean --no-install",
+    "prebuild:android": "expo prebuild --platform android --clean --no-install",
     "export:ios": "expo export --platform ios",
+    "export:android": "expo export --platform android",
     "sync-assets": "node scripts/sync-assets.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --import ./tests/ts-loader.mjs --test tests/*.test.mjs"

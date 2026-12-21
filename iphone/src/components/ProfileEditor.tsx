@@ -154,7 +154,7 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
 
         <View style={styles.privacyBox}>
           <Text style={styles.privacyText}>
-            These details stay locally on your iPhone and travel with your backup. Your training experience, available
+            These details stay locally on your phone and travel with your backup. Your training experience, available
             days, goals and equipment guide the split suggestion; body measurements are optional profile references.
           </Text>
         </View>

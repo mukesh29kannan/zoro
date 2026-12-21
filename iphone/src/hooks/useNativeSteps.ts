@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, PermissionsAndroid, Platform } from 'react-native';
 import { Pedometer } from 'expo-sensors';
 import { last7DayWindows } from '../lib/native-steps';
 import { dateKey } from '../lib/training';
@@ -8,10 +8,32 @@ export type StepSensorStatus = 'checking' | 'tracking' | 'denied' | 'unavailable
 
 type Options = {
   enabled: boolean;
+  todaySavedSteps: number;
   onSync: (incoming: Record<string, number>) => void;
 };
 
-export function useNativeSteps({ enabled, onSync }: Options) {
+async function ensureAndroidActivityPermission(requestIfNeeded: boolean): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  const apiLevel = typeof Platform.Version === 'number' ? Platform.Version : Number(Platform.Version) || 0;
+  if (apiLevel < 29) return true;
+
+  const perm = PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION;
+  if (!perm) return true;
+
+  const already = await PermissionsAndroid.check(perm);
+  if (already) return true;
+  if (!requestIfNeeded) return false;
+
+  const result = await PermissionsAndroid.request(perm, {
+    title: 'Physical Activity Permission',
+    message: 'Allow FORM to automatically track your daily steps using your phone’s built-in step counter.',
+    buttonPositive: 'Allow',
+    buttonNegative: 'Not now',
+  });
+  return result === PermissionsAndroid.RESULTS.GRANTED;
+}
+
+export function useNativeSteps({ enabled, todaySavedSteps, onSync }: Options) {
   const [status, setStatus] = useState<StepSensorStatus>('checking');
   const [syncing, setSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
@@ -19,9 +41,13 @@ export function useNativeSteps({ enabled, onSync }: Options) {
   const onSyncRef = useRef(onSync);
   onSyncRef.current = onSync;
 
+  const todaySavedStepsRef = useRef(todaySavedSteps);
+  todaySavedStepsRef.current = todaySavedSteps;
+
   const watchSubRef = useRef<Pedometer.Subscription | null>(null);
-  const baselineTodayStepsRef = useRef<number>(0);
+  const baselineTodayStepsRef = useRef<number>(todaySavedSteps);
   const baselineDayKeyRef = useRef<string>(dateKey());
+  const androidLastWatchStepsRef = useRef<number>(0);
   const mountedRef = useRef(true);
 
   const stopWatching = useCallback(() => {
@@ -31,7 +57,7 @@ export function useNativeSteps({ enabled, onSync }: Options) {
     }
   }, []);
 
-  const query7Days = useCallback(async () => {
+  const query7DaysIos = useCallback(async () => {
     if (Platform.OS !== 'ios') return false;
     setSyncing(true);
     try {
@@ -72,15 +98,42 @@ export function useNativeSteps({ enabled, onSync }: Options) {
 
   const startLiveWatch = useCallback(() => {
     stopWatching();
-    if (Platform.OS !== 'ios') return;
+    if (Platform.OS === 'web') return;
+
     try {
+      if (Platform.OS === 'android') {
+        baselineDayKeyRef.current = dateKey();
+        baselineTodayStepsRef.current = Math.max(0, Math.floor(todaySavedStepsRef.current));
+        androidLastWatchStepsRef.current = 0;
+
+        watchSubRef.current = Pedometer.watchStepCount(result => {
+          if (!mountedRef.current) return;
+          const now = new Date();
+          const todayKey = dateKey(now);
+          const rawSteps = Math.max(0, Math.floor(result.steps));
+          const delta = Math.max(0, rawSteps - androidLastWatchStepsRef.current);
+          androidLastWatchStepsRef.current = rawSteps;
+
+          if (todayKey !== baselineDayKeyRef.current) {
+            baselineDayKeyRef.current = todayKey;
+            baselineTodayStepsRef.current = delta;
+          } else {
+            baselineTodayStepsRef.current += delta;
+          }
+
+          onSyncRef.current({ [todayKey]: baselineTodayStepsRef.current });
+          setLastSyncedAt(now);
+        });
+        return;
+      }
+
+      // iOS live CoreMotion watch anchored to exact 00:00–now baseline
       watchSubRef.current = Pedometer.watchStepCount(result => {
         if (!mountedRef.current) return;
         const now = new Date();
         const todayKey = dateKey(now);
         if (todayKey !== baselineDayKeyRef.current) {
-          // Crossed midnight while app was open — re-query exact day boundaries.
-          void query7Days().then(() => {
+          void query7DaysIos().then(() => {
             if (mountedRef.current) startLiveWatch();
           });
           return;
@@ -90,19 +143,29 @@ export function useNativeSteps({ enabled, onSync }: Options) {
         setLastSyncedAt(now);
       });
     } catch {
-      // Live watch is best-effort; periodic & foreground 7-day queries still keep steps accurate.
+      // Live watch is best-effort; never crash on devices without a step sensor.
     }
-  }, [query7Days, stopWatching]);
+  }, [query7DaysIos, stopWatching]);
 
   const initializeAndSync = useCallback(
     async (requestIfNeeded: boolean) => {
       if (!enabled) return;
-      if (Platform.OS !== 'ios') {
+      if (Platform.OS !== 'ios' && Platform.OS !== 'android') {
         setStatus('unavailable');
         return;
       }
 
       try {
+        if (Platform.OS === 'android') {
+          const androidPermGranted = await ensureAndroidActivityPermission(requestIfNeeded);
+          if (!mountedRef.current) return;
+          if (!androidPermGranted) {
+            stopWatching();
+            setStatus('denied');
+            return;
+          }
+        }
+
         const available = await Pedometer.isAvailableAsync();
         if (!mountedRef.current) return;
         if (!available) {
@@ -125,7 +188,11 @@ export function useNativeSteps({ enabled, onSync }: Options) {
         }
 
         setStatus('tracking');
-        await query7Days();
+        if (Platform.OS === 'ios') {
+          await query7DaysIos();
+        } else {
+          setLastSyncedAt(new Date());
+        }
         if (mountedRef.current) {
           startLiveWatch();
         }
@@ -135,7 +202,7 @@ export function useNativeSteps({ enabled, onSync }: Options) {
         }
       }
     },
-    [enabled, query7Days, startLiveWatch, stopWatching]
+    [enabled, query7DaysIos, startLiveWatch, stopWatching]
   );
 
   useEffect(() => {
@@ -153,36 +220,50 @@ export function useNativeSteps({ enabled, onSync }: Options) {
   useEffect(() => {
     if (!enabled || status !== 'tracking') return;
 
-    const interval = setInterval(() => {
-      if (AppState.currentState === 'active') {
-        void query7Days().then(() => {
+    const refresh = () => {
+      if (Platform.OS === 'ios') {
+        void query7DaysIos().then(() => {
           if (mountedRef.current) startLiveWatch();
         });
+      } else {
+        // On Android, keep live listener attached and roll over day cleanly if midnight passed.
+        const todayKey = dateKey();
+        if (todayKey !== baselineDayKeyRef.current) {
+          startLiveWatch();
+        }
+        setLastSyncedAt(new Date());
       }
+    };
+
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') refresh();
     }, 60000);
 
     const sub = AppState.addEventListener('change', nextState => {
-      if (nextState === 'active') {
-        void query7Days().then(() => {
-          if (mountedRef.current) startLiveWatch();
-        });
-      }
+      if (nextState === 'active') refresh();
     });
 
     return () => {
       clearInterval(interval);
       sub.remove();
     };
-  }, [enabled, status, query7Days, startLiveWatch]);
+  }, [enabled, status, query7DaysIos, startLiveWatch]);
 
   const syncNow = useCallback(async () => {
     if (status === 'tracking') {
-      await query7Days();
-      startLiveWatch();
+      if (Platform.OS === 'ios') {
+        await query7DaysIos();
+        startLiveWatch();
+      } else {
+        setSyncing(true);
+        startLiveWatch();
+        setLastSyncedAt(new Date());
+        setSyncing(false);
+      }
     } else {
       await initializeAndSync(true);
     }
-  }, [status, query7Days, startLiveWatch, initializeAndSync]);
+  }, [status, query7DaysIos, startLiveWatch, initializeAndSync]);
 
   const requestAccess = useCallback(async () => {
     await initializeAndSync(true);

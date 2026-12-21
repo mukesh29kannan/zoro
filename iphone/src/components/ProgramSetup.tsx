@@ -176,7 +176,7 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
           ) : null}
 
           <Text style={styles.smallMuted}>
-            Created by Mukesh Kannan for free · Everything stays on your iPhone. No account needed.
+            Created by Mukesh Kannan for free · Everything stays on your phone. No account needed.
           </Text>
           <View style={styles.dividerTop}>
             <DataTransfer data={data} onRestore={onRestore} />

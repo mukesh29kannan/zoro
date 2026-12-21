@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Activity, Flame, Footprints, RefreshCw, Route, Settings } from 'lucide-react-native';
 import type { StepSensorStatus } from '../hooks/useNativeSteps';
 import { estimateMovementMetrics, stepGoalStreak } from '../lib/native-steps';
@@ -34,11 +34,16 @@ export default function NativeActivityCard({
   const streak = stepGoalStreak(stepsByDate);
   const weekAvg = Math.round(weekStepsTotal / 7);
 
+  const isAndroid = Platform.OS === 'android';
+  const deviceLabel = isAndroid ? 'Android' : 'iPhone';
+
   const badgeText =
     status === 'tracking'
       ? syncing
         ? 'SYNCING…'
-        : 'LIVE · IPHONE MOTION'
+        : isAndroid
+          ? 'LIVE · STEP SENSOR'
+          : 'LIVE · IPHONE MOTION'
       : status === 'denied'
         ? 'PERMISSION NEEDED'
         : status === 'checking'
@@ -49,12 +54,14 @@ export default function NativeActivityCard({
     status === 'tracking'
       ? lastSyncedAt
         ? `Auto-synced at ${lastSyncedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-        : 'Tracking automatically in the background'
+        : 'Tracking steps automatically'
       : status === 'denied'
-        ? 'Allow Motion & Fitness access to track steps automatically.'
+        ? isAndroid
+          ? 'Allow Physical Activity permission to track steps automatically.'
+          : 'Allow Motion & Fitness access to track steps automatically.'
         : status === 'checking'
-          ? 'Connecting to iPhone Motion & Fitness…'
-          : 'Automatic step tracking requires a physical iPhone.';
+          ? `Connecting to ${deviceLabel} step sensor…`
+          : `Automatic step tracking requires a physical ${deviceLabel}.`;
 
   return (
     <View style={styles.card}>
@@ -64,7 +71,7 @@ export default function NativeActivityCard({
             <Activity size={21} color={colors.lime} />
           </View>
           <View style={styles.flex1}>
-            <Text style={styles.title}>iPhone Motion & Fitness</Text>
+            <Text style={styles.title}>{isAndroid ? 'Device Step Sensor' : 'iPhone Motion & Fitness'}</Text>
             <Text style={styles.subtitle}>{subtitle}</Text>
           </View>
         </View>
@@ -126,8 +133,9 @@ export default function NativeActivityCard({
       {status === 'denied' ? (
         <View style={styles.permissionBox}>
           <Text style={styles.permissionText}>
-            FORM uses your iPhone’s built-in Motion & Fitness chip to automatically count steps all day—even when the
-            app is closed.
+            {isAndroid
+              ? 'FORM uses your phone’s built-in Physical Activity step sensor to count your steps automatically.'
+              : 'FORM uses your iPhone’s built-in Motion & Fitness chip to automatically count steps all day—even when the app is closed.'}
           </Text>
           <View style={styles.permissionActions}>
             <Pressable style={styles.secondaryBtn} onPress={onRequestAccess}>
@@ -141,8 +149,10 @@ export default function NativeActivityCard({
         </View>
       ) : (
         <Text style={styles.footnote}>
-          Steps sync automatically from your iPhone’s built-in motion coprocessor (last 7 days + live count). Distance
-          and active calories are estimated from your step count{profile?.heightCm || profile?.weightKg ? ' and profile' : ''}.
+          {isAndroid
+            ? 'Steps track automatically from your Android hardware step sensor while active. Distance and active calories are estimated from your step count'
+            : 'Steps sync automatically from your iPhone’s built-in motion coprocessor (last 7 days + live count). Distance and active calories are estimated from your step count'}
+          {profile?.heightCm || profile?.weightKg ? ' and profile' : ''}.
         </Text>
       )}
     </View>

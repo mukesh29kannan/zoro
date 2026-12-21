@@ -92,7 +92,7 @@ export default function DataTransfer({ data, onRestore, onExport, protectedRaw }
       </View>
 
       <Text style={styles.muted}>
-        Export on this iPhone, save or share the JSON file, then import it on another device or the FORM website. Your
+        Export on this phone, save or share the JSON file, then import it on another device or the FORM website. Your
         profile, split, custom routines, auto-tracked steps and unfinished session travel together.
       </Text>
 

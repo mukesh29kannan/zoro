@@ -1,6 +1,8 @@
-# FORM for iPhone (React Native / Expo)
+# FORM Mobile App — iPhone (IPA) & Android (APK)
 
-Native iPhone app for **FORM** with full workout & library parity with the web application, 100% offline local storage, automatic iPhone Motion & Fitness step tracking (no manual step entry or Apple Health file import needed), all 100 exercise guides and 200 bundled demonstration photos, web-compatible backup import/export, and an automated GitHub Actions unsigned `.ipa` build pipeline.
+Native React Native (Expo SDK 54) app for **FORM** targeting both **iPhone** and **Android** from a single codebase, with full workout & library parity with the web application, 100% offline local storage, automatic native step tracking, all 100 exercise guides and 200 bundled demonstration photos, web-compatible backup import/export, and two separate GitHub Actions workflows for building the unsigned iOS `.ipa` and installable Android `.apk`.
+
+Created by Mukesh Kannan for free.
 
 ## Features
 
@@ -14,34 +16,31 @@ Native iPhone app for **FORM** with full workout & library parity with the web a
   - One-at-a-time and All-exercises views with segmented progress bar.
   - Guided 3-step warm-ups tracked independently from working sets.
   - Set logging (weight in kg including `0 kg` bodyweight, reps, done checkboxes), previous performance recall, partial finish review, and completion celebration.
-  - Pausable personalized motivational encouragement respecting iOS Reduce Motion.
-- **Exercise Library & Insights**: All 100 exercises with 200 bundled local JPEG photos, Home/Gym/All filter, search, muscle & equipment filters, technique instructions, completed-set progress metrics, trend chart, and exercise history table.
-- **Automatic Native iPhone Step Tracking (Apple Fitness Style)**:
-  - Uses Apple's built-in CoreMotion `CMPedometer` (`expo-sensors`) to automatically read the iPhone motion coprocessor's last 7 days of steps on launch/foreground and stream live step updates while the app is open—no manual step logging or Apple Health file export/import needed.
-  - Works on unsigned/sideloaded `.ipa` builds (AltStore, SideStore, Sideloadly, TrollStore) without requiring paid HealthKit entitlements.
-  - Displays circular daily step goal ring (10,000 steps), 7-day mini bars, 7-day steps area chart, 10k goal streak, and estimated distance & active energy.
+  - Pausable personalized motivational encouragement respecting OS Reduce Motion.
+- **Exercise Library & Insights**: All 100 exercises with 200 bundled local JPEG photos (with tap-to-zoom), Home/Gym/All filter, search, muscle & equipment filters, technique instructions, completed-set progress metrics, trend chart, and exercise history table.
+- **Automatic Native Step Tracking**:
+  - **iPhone**: Uses Apple's built-in CoreMotion `CMPedometer` (`expo-sensors`) to automatically read the last 7 days of hardware-recorded steps + live updates without needing paid HealthKit entitlements.
+  - **Android**: Uses Android's built-in hardware step counter (`ACTIVITY_RECOGNITION` + `Pedometer.watchStepCount`) to track daily steps automatically.
+  - Displays circular daily step goal ring (10,000 steps), 7-day mini bars, 7-day steps chart, 10k goal streak, and estimated distance & active energy.
 - **Backup & Cross-Device Transfer**:
   - 100% compatible with FORM web backups (`form-backup-YYYY-MM-DD.json`, format v1 and legacy `form.v1`).
-  - Native iOS Share Sheet export and iOS Files picker import with preview and `form.recovery` rollback protection.
+  - Native Share Sheet export and Files/Document Picker import with preview and `form.recovery` rollback protection.
 
-## Building an Unsigned `.ipa` in GitHub Actions
+## GitHub Actions Builds
 
-The workflow at `.github/workflows/build-iphone-unsigned.yml` runs automatically on pushes to `main` touching `iphone/` or manually via **Actions → Build Unsigned iPhone IPA → Run workflow**.
+Two separate workflows are configured under `.github/workflows/`:
 
-1. Runs TypeScript typechecking and domain unit tests.
-2. Runs `npx expo prebuild --platform ios --clean --no-install` on `macos-15` to generate the native Xcode project, App Icons, Splash Screen, and Info.plist.
-3. Installs CocoaPods (`pod install`).
-4. Builds a Release ARM64 `iphoneos` archive with `CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""`.
-5. Verifies `main.jsbundle` is embedded, removes residual signature metadata, packages `Payload/FORM.app` into `FORM-unsigned.ipa`, and uploads it as a downloadable GitHub Actions artifact.
+### 1. Unsigned iPhone IPA — `.github/workflows/build-iphone-unsigned.yml`
+Runs on `macos-15` (on push to `main` touching `iphone/` or manually via **Actions → Build Unsigned iPhone IPA → Run workflow**).
+- Runs typecheck & tests, `npx expo prebuild --platform ios --clean --no-install`, `pod install`, builds an unsigned Release ARM64 `iphoneos` archive (`CODE_SIGNING_ALLOWED=NO`), packages `FORM-unsigned.ipa`, and uploads **`FORM-iphone-unsigned-ipa`**.
+- Install on iPhone using **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
 
-### Installing the Unsigned `.ipa` on iPhone
+### 2. Android Release APK — `.github/workflows/build-android-apk.yml`
+Runs on `ubuntu-latest` (on push to `main` touching `iphone/` or manually via **Actions → Build Android APK → Run workflow**).
+- Runs typecheck & tests, `npx expo prebuild --platform android --clean --no-install`, builds Release APK via `./gradlew assembleRelease`, verifies `index.android.bundle` and APK signature, and uploads **`FORM-android-apk`** (`FORM-android.apk`).
+- Download `FORM-android.apk` on your Android phone and tap to install directly.
 
-Download `FORM-iphone-unsigned-ipa` from the GitHub Actions run and install `FORM-unsigned.ipa` using any iOS sideloading tool:
-- **AltStore** or **SideStore** (re-signs with your personal Apple ID)
-- **Sideloadly** (Windows / macOS)
-- **TrollStore** (on supported iOS versions — installs unsigned/fake-signed directly)
-
-## Local Development
+## Local Verification
 
 ```sh
 cd iphone
@@ -49,10 +48,5 @@ npm ci
 npm run typecheck
 npm test
 npm run export:ios
-```
-
-To re-sync exercise photos, catalog data, or icons from the root web project:
-
-```sh
-npm run sync-assets
+npm run export:android
 ```

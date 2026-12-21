@@ -8,6 +8,7 @@ playwright-report/
 test-results/
 
 iphone/ios/
+iphone/android/
 iphone/.expo/
 iphone/dist/
 iphone/build/
