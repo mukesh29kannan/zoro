@@ -4,6 +4,7 @@ import './workout-picker.css';
 import './iphone.css';
 import './apple-health.css';
 import './features.css';
+import './premium.css';
 import OfflineSupport from '@/components/offline-support';
 export const metadata: Metadata = {
   title: 'FORM — Build your better.',
