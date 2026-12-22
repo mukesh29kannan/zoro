@@ -12,6 +12,7 @@ export type AppSettings = {
   defaultRestSeconds: number;
   autoStartRestTimer: boolean;
   restTimerSound?: boolean;
+  skipWarmups?: boolean;
   biometricLock?: boolean;
   barbellWeightKg: number;
   reminders?: ReminderSettings;
@@ -23,6 +24,7 @@ export const defaultSettings: AppSettings = {
   defaultRestSeconds: 90,
   autoStartRestTimer: true,
   restTimerSound: true,
+  skipWarmups: false,
   biometricLock: false,
   barbellWeightKg: 20,
   reminders: {
@@ -51,6 +53,7 @@ export function resolveSettings(settings?: Partial<AppSettings>): AppSettings {
         : defaultSettings.defaultRestSeconds,
     autoStartRestTimer: settings?.autoStartRestTimer ?? defaultSettings.autoStartRestTimer,
     restTimerSound: settings?.restTimerSound ?? true,
+    skipWarmups: settings?.skipWarmups ?? false,
     biometricLock: settings?.biometricLock ?? false,
     barbellWeightKg:
       typeof settings?.barbellWeightKg === 'number' &&
@@ -104,6 +107,7 @@ export function isAppSettings(value: unknown): value is AppSettings {
     s.defaultRestSeconds <= 600 &&
     typeof s.autoStartRestTimer === 'boolean' &&
     (s.restTimerSound === undefined || typeof s.restTimerSound === 'boolean') &&
+    (s.skipWarmups === undefined || typeof s.skipWarmups === 'boolean') &&
     (s.biometricLock === undefined || typeof s.biometricLock === 'boolean') &&
     Number.isFinite(s.barbellWeightKg) &&
     s.barbellWeightKg >= 0 &&

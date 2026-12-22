@@ -4,7 +4,7 @@ import { Check, Plus, Trash2 } from 'lucide-react-native';
 import { validDay } from '../lib/health-import';
 import { deepClone } from '../lib/id';
 import { triggerHaptic } from '../lib/native-files';
-import type { Session } from '../lib/training';
+import type { Session, SetLog, SetTag } from '../lib/training';
 import { displayToKg, kgToDisplay, type WeightUnit } from '../lib/units';
 import SheetModal from './SheetModal';
 import { colors } from '../theme';
@@ -64,6 +64,17 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
     setDraft(next);
   }
 
+  function cycleTag(exIdx: number, setIdx: number) {
+    if (!draft) return;
+    const tagCycle: SetTag[] = ['normal', 'drop', 'failure'];
+    const next = deepClone(draft);
+    const cur = next.exercises[exIdx].sets[setIdx].tag ?? 'normal';
+    const nextTag = tagCycle[(tagCycle.indexOf(cur) + 1) % tagCycle.length];
+    next.exercises[exIdx].sets[setIdx].tag = nextTag === 'normal' ? undefined : nextTag;
+    triggerHaptic('light');
+    setDraft(next);
+  }
+
   function handleSave() {
     if (!draft) return;
     if (!validDay(draft.date)) {
@@ -72,6 +83,11 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
     }
     if (!draft.name.trim()) {
       setError('Session name cannot be empty.');
+      return;
+    }
+    const hasZeroRep = draft.exercises.some(ex => ex.sets.some(s => s.reps < 1));
+    if (hasZeroRep) {
+      setError('Every saved set must have at least 1 rep (or delete the set).');
       return;
     }
     triggerHaptic('success');
@@ -145,28 +161,17 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
             </View>
 
             {ex.sets.map((s, setIdx) => (
-              <View key={setIdx} style={styles.setRow}>
-                <Text style={styles.setIdx}>{setIdx + 1}</Text>
-                <TextInput
-                  style={styles.numInput}
-                  keyboardType="decimal-pad"
-                  defaultValue={String(kgToDisplay(s.weight, unit))}
-                  onChangeText={t => updateSet(exIdx, setIdx, 'weight', t)}
-                />
-                <TextInput
-                  style={styles.numInput}
-                  keyboardType="number-pad"
-                  defaultValue={String(s.reps)}
-                  onChangeText={t => updateSet(exIdx, setIdx, 'reps', t)}
-                />
-                <Pressable
-                  style={[styles.trashBtn, ex.sets.length <= 1 && styles.disabled]}
-                  disabled={ex.sets.length <= 1}
-                  onPress={() => removeSet(exIdx, setIdx)}
-                >
-                  <Trash2 size={14} color="#ff8e72" />
-                </Pressable>
-              </View>
+              <EditorSetRow
+                key={`${ex.name}-${setIdx}-${unit}`}
+                index={setIdx}
+                set={s}
+                unit={unit}
+                canRemove={ex.sets.length > 1}
+                onCycleTag={() => cycleTag(exIdx, setIdx)}
+                onChangeWeight={t => updateSet(exIdx, setIdx, 'weight', t)}
+                onChangeReps={t => updateSet(exIdx, setIdx, 'reps', t)}
+                onRemove={() => removeSet(exIdx, setIdx)}
+              />
             ))}
 
             <Pressable style={styles.addBtn} onPress={() => addSet(exIdx)}>
@@ -217,6 +222,102 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
   );
 }
 
+function EditorSetRow({
+  index,
+  set,
+  unit,
+  canRemove,
+  onCycleTag,
+  onChangeWeight,
+  onChangeReps,
+  onRemove,
+}: {
+  index: number;
+  set: SetLog;
+  unit: WeightUnit;
+  canRemove: boolean;
+  onCycleTag: () => void;
+  onChangeWeight: (raw: string) => void;
+  onChangeReps: (raw: string) => void;
+  onRemove: () => void;
+}) {
+  const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
+  const [repsText, setRepsText] = useState(String(set.reps));
+  const [wFocus, setWFocus] = useState(false);
+  const [rFocus, setRFocus] = useState(false);
+
+  useEffect(() => {
+    if (!wFocus) setWeightText(String(kgToDisplay(set.weight, unit)));
+  }, [set.weight, unit, wFocus]);
+
+  useEffect(() => {
+    if (!rFocus) setRepsText(String(set.reps));
+  }, [set.reps, rFocus]);
+
+  const tag = set.tag ?? 'normal';
+  const tagLabel = tag === 'drop' ? 'D' : tag === 'failure' ? 'F' : String(index + 1);
+
+  return (
+    <View style={styles.setRow}>
+      <Pressable
+        style={[
+          styles.tagBadge,
+          tag === 'drop' && styles.tagDrop,
+          tag === 'failure' && styles.tagFailure,
+        ]}
+        onPress={onCycleTag}
+      >
+        <Text
+          style={[
+            styles.setIdx,
+            tag === 'drop' && { color: '#ffd166' },
+            tag === 'failure' && { color: '#ff7b7b' },
+          ]}
+        >
+          {tagLabel}
+        </Text>
+      </Pressable>
+      <TextInput
+        style={styles.numInput}
+        keyboardType="decimal-pad"
+        selectTextOnFocus
+        value={weightText}
+        onFocus={() => setWFocus(true)}
+        onChangeText={t => {
+          setWeightText(t);
+          onChangeWeight(t);
+        }}
+        onBlur={() => {
+          setWFocus(false);
+          setWeightText(String(kgToDisplay(set.weight, unit)));
+        }}
+      />
+      <TextInput
+        style={styles.numInput}
+        keyboardType="number-pad"
+        selectTextOnFocus
+        value={repsText}
+        onFocus={() => setRFocus(true)}
+        onChangeText={t => {
+          setRepsText(t);
+          onChangeReps(t);
+        }}
+        onBlur={() => {
+          setRFocus(false);
+          setRepsText(String(set.reps));
+        }}
+      />
+      <Pressable
+        style={[styles.trashBtn, !canRemove && styles.disabled]}
+        disabled={!canRemove}
+        onPress={onRemove}
+      >
+        <Trash2 size={14} color="#ff8e72" />
+      </Pressable>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   wrap: {
     gap: 14,
@@ -250,6 +351,24 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 14,
     gap: 8,
+  },
+  tagBadge: {
+    width: 30,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tagDrop: {
+    backgroundColor: 'rgba(255,209,102,0.16)',
+    borderColor: 'rgba(255,209,102,0.45)',
+  },
+  tagFailure: {
+    backgroundColor: 'rgba(255,123,123,0.16)',
+    borderColor: 'rgba(255,123,123,0.45)',
   },
   exTitle: {
     fontSize: 15,

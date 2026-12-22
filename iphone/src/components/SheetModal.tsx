@@ -42,7 +42,7 @@ export default function SheetModal({
           </>
         ) : null}
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={[
             styles.sheet,
             fullScreen ? styles.fullSheet : { maxHeight: '92%' },

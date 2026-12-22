@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Check, ChevronDown, ChevronRight, Plus, Search, Trash2, TrendingUp } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight, Plus, Search, Trash2, TrendingUp, X } from 'lucide-react-native';
 import { exerciseCatalog, type ExerciseGuide } from '../lib/exercise-catalog';
 import { exerciseInsights } from '../lib/programs';
 import { exerciseRecords } from '../lib/records';
@@ -259,8 +259,19 @@ export function ExerciseGallery({
             setQuery(t);
             setVisibleCount(24);
           }}
-          clearButtonMode="while-editing"
         />
+        {query.length > 0 ? (
+          <Pressable
+            accessibilityLabel="Clear search"
+            onPress={() => {
+              setQuery('');
+              setVisibleCount(24);
+            }}
+            style={{ padding: 4 }}
+          >
+            <X size={16} color={colors.muted} />
+          </Pressable>
+        ) : null}
       </View>
 
       <View style={styles.filterRow}>

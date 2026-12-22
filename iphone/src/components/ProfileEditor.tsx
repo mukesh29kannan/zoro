@@ -3,8 +3,16 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } fr
 import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowRight, Calendar, Check, UserRound, X } from 'lucide-react-native';
-import { isProfile, profileFacts, type Profile } from '../lib/profile';
+import {
+  cmToFeetInches,
+  feetInchesToCm,
+  isProfile,
+  profileFacts,
+  type HeightUnit,
+  type Profile,
+} from '../lib/profile';
 import { dateKey, type Store } from '../lib/training';
+import { displayToKg, kgToDisplay, type WeightUnit } from '../lib/units';
 import { triggerHaptic } from '../lib/native-files';
 import DataTransfer from './DataTransfer';
 import { colors } from '../theme';
@@ -41,20 +49,71 @@ function formatDobLabel(dob: string): string {
 
 type Props = {
   profile?: Profile;
+  defaultWeightUnit?: WeightUnit;
   onSave: (profile: Profile) => void;
   firstTime?: boolean;
   data?: Store;
   onRestore?: (data: Store) => Promise<boolean>;
 };
 
-export default function ProfileEditor({ profile, onSave, firstTime = false, data, onRestore }: Props) {
+export default function ProfileEditor({
+  profile,
+  defaultWeightUnit = 'kg',
+  onSave,
+  firstTime = false,
+  data,
+  onRestore,
+}: Props) {
   const insets = useSafeAreaInsets();
   const [name, setName] = useState(profile?.name ?? '');
   const [dob, setDob] = useState(profile?.dob ?? '');
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [height, setHeight] = useState(profile?.heightCm?.toString() ?? '');
-  const [weight, setWeight] = useState(profile?.weightKg?.toString() ?? '');
+  const [heightUnit, setHeightUnit] = useState<HeightUnit>(profile?.heightUnit ?? 'cm');
+  const initialFtIn = profile?.heightCm !== undefined ? cmToFeetInches(profile.heightCm) : null;
+  const [heightCmInput, setHeightCmInput] = useState(profile?.heightCm?.toString() ?? '');
+  const [heightFeet, setHeightFeet] = useState(initialFtIn ? String(initialFtIn.feet) : '');
+  const [heightInches, setHeightInches] = useState(initialFtIn ? String(initialFtIn.inches) : '');
+  const [weightUnit, setWeightUnit] = useState<WeightUnit>(defaultWeightUnit);
+  const [weight, setWeight] = useState(
+    profile?.weightKg !== undefined ? String(kgToDisplay(profile.weightKg, defaultWeightUnit)) : ''
+  );
   const [error, setError] = useState('');
+
+  function switchWeightUnit(nextUnit: WeightUnit) {
+    if (nextUnit === weightUnit) return;
+    triggerHaptic('light');
+    const parsed = Number(weight.trim());
+    if (weight.trim() && Number.isFinite(parsed) && parsed > 0) {
+      const kg = displayToKg(parsed, weightUnit);
+      setWeight(String(kgToDisplay(kg, nextUnit)));
+    }
+    setWeightUnit(nextUnit);
+    setError('');
+  }
+
+  function switchHeightUnit(nextUnit: HeightUnit) {
+    if (nextUnit === heightUnit) return;
+    triggerHaptic('light');
+    if (nextUnit === 'ft') {
+      const cm = Number(heightCmInput.trim());
+      if (heightCmInput.trim() && Number.isFinite(cm) && cm > 0) {
+        const { feet, inches } = cmToFeetInches(cm);
+        setHeightFeet(String(feet));
+        setHeightInches(String(inches));
+      }
+    } else {
+      const hasFt = heightFeet.trim().length > 0 || heightInches.trim().length > 0;
+      if (hasFt) {
+        const ft = Number(heightFeet.trim() || 0);
+        const inch = Number(heightInches.trim() || 0);
+        if (Number.isFinite(ft) && Number.isFinite(inch) && (ft > 0 || inch > 0)) {
+          setHeightCmInput(String(feetInchesToCm(ft, inch)));
+        }
+      }
+    }
+    setHeightUnit(nextUnit);
+    setError('');
+  }
 
   function onDateChange(event: DateTimePickerEvent, selectedDate?: Date) {
     if (Platform.OS === 'android') {
@@ -67,17 +126,42 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
 
   function handleSave() {
     const trimmedDob = dob.trim();
-    const trimmedHeight = height.trim();
     const trimmedWeight = weight.trim();
+
+    let resolvedHeightCm: number | undefined;
+    if (heightUnit === 'cm') {
+      const trimmedHeight = heightCmInput.trim();
+      if (trimmedHeight) {
+        resolvedHeightCm = Number(trimmedHeight);
+      }
+    } else {
+      const hasFt = heightFeet.trim().length > 0;
+      const hasIn = heightInches.trim().length > 0;
+      if (hasFt || hasIn) {
+        const ft = Number(heightFeet.trim() || 0);
+        const inch = Number(heightInches.trim() || 0);
+        if (!Number.isFinite(ft) || !Number.isFinite(inch) || ft < 1 || ft > 9 || inch < 0 || inch >= 12) {
+          setError('Enter a valid height in feet (1–9 ft) and inches (0–11 in), or leave both blank.');
+          return;
+        }
+        resolvedHeightCm = feetInchesToCm(ft, inch);
+      }
+    }
+
+    const resolvedWeightKg = trimmedWeight
+      ? Math.round(displayToKg(Number(trimmedWeight), weightUnit) * 10) / 10
+      : undefined;
+
     const next: Profile = {
       name: name.trim(),
       ...(trimmedDob ? { dob: trimmedDob } : {}),
-      ...(trimmedHeight ? { heightCm: Number(trimmedHeight) } : {}),
-      ...(trimmedWeight ? { weightKg: Number(trimmedWeight) } : {}),
+      ...(resolvedHeightCm !== undefined ? { heightCm: resolvedHeightCm } : {}),
+      ...(heightUnit === 'ft' ? { heightUnit: 'ft' as const } : {}),
+      ...(resolvedWeightKg !== undefined ? { weightKg: resolvedWeightKg } : {}),
     };
     if (!isProfile(next)) {
       setError(
-        `Enter your name and check the optional details. Use a real birth date up to ${dateKey()}, height from 30–275 cm and weight from 2–700 kg.`
+        `Enter your name and check the optional details. Use a real birth date up to ${dateKey()}, height from 30–275 cm (1'0"–9'0") and weight from 2–700 kg.`
       );
       return;
     }
@@ -185,35 +269,101 @@ export default function ProfileEditor({ profile, onSave, firstTime = false, data
           ) : null}
         </View>
 
-        <View style={styles.measureRow}>
-          <View style={[styles.field, styles.measureCol]}>
-            <View style={styles.labelRow}>
-              <Text style={styles.label}>Height (cm)</Text>
-              <Text style={styles.optTag}>Optional</Text>
+        <View style={styles.field}>
+          <View style={styles.labelRow}>
+            <Text style={styles.label}>
+              Height ({heightUnit === 'cm' ? 'cm' : 'ft / in'}) · Optional
+            </Text>
+            <View style={styles.unitSwitch}>
+              {(['cm', 'ft'] as const).map(u => (
+                <Pressable
+                  key={u}
+                  style={[styles.unitSwitchBtn, heightUnit === u && styles.unitSwitchBtnActive]}
+                  onPress={() => switchHeightUnit(u)}
+                >
+                  <Text style={[styles.unitSwitchText, heightUnit === u && styles.unitSwitchTextActive]}>
+                    {u}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
+          </View>
+          {heightUnit === 'cm' ? (
             <TextInput
               style={styles.input}
               placeholder="e.g. 170"
               placeholderTextColor="#6e6e75"
-              value={height}
-              onChangeText={setHeight}
+              value={heightCmInput}
+              onChangeText={setHeightCmInput}
               keyboardType="decimal-pad"
             />
-          </View>
-          <View style={[styles.field, styles.measureCol]}>
-            <View style={styles.labelRow}>
-              <Text style={styles.label}>Weight (kg)</Text>
-              <Text style={styles.optTag}>Optional</Text>
+          ) : (
+            <>
+              <View style={styles.measureRow}>
+                <View style={styles.ftInputWrap}>
+                  <TextInput
+                    style={[styles.input, styles.ftInput]}
+                    placeholder="5"
+                    placeholderTextColor="#6e6e75"
+                    value={heightFeet}
+                    onChangeText={setHeightFeet}
+                    keyboardType="number-pad"
+                    maxLength={1}
+                  />
+                  <Text style={styles.ftSuffix}>ft</Text>
+                </View>
+                <View style={styles.ftInputWrap}>
+                  <TextInput
+                    style={[styles.input, styles.ftInput]}
+                    placeholder="9"
+                    placeholderTextColor="#6e6e75"
+                    value={heightInches}
+                    onChangeText={setHeightInches}
+                    keyboardType="decimal-pad"
+                    maxLength={4}
+                  />
+                  <Text style={styles.ftSuffix}>in</Text>
+                </View>
+              </View>
+              {heightFeet.trim() || heightInches.trim() ? (
+                <Text style={styles.heightPreview}>
+                  ≈ {feetInchesToCm(Number(heightFeet || 0), Number(heightInches || 0))} cm
+                </Text>
+              ) : null}
+            </>
+          )}
+        </View>
+
+        <View style={styles.field}>
+          <View style={styles.labelRow}>
+            <Text style={styles.label}>Weight ({weightUnit}) · Optional</Text>
+            <View style={styles.unitSwitch}>
+              {(['kg', 'lbs'] as const).map(u => (
+                <Pressable
+                  key={u}
+                  style={[styles.unitSwitchBtn, weightUnit === u && styles.unitSwitchBtnActive]}
+                  onPress={() => switchWeightUnit(u)}
+                >
+                  <Text style={[styles.unitSwitchText, weightUnit === u && styles.unitSwitchTextActive]}>
+                    {u}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. 70"
-              placeholderTextColor="#6e6e75"
-              value={weight}
-              onChangeText={setWeight}
-              keyboardType="decimal-pad"
-            />
           </View>
+          <TextInput
+            style={styles.input}
+            placeholder={weightUnit === 'kg' ? 'e.g. 70' : 'e.g. 155'}
+            placeholderTextColor="#6e6e75"
+            value={weight}
+            onChangeText={setWeight}
+            keyboardType="decimal-pad"
+          />
+          {weightUnit === 'lbs' && weight.trim() && Number.isFinite(Number(weight)) && Number(weight) > 0 ? (
+            <Text style={styles.heightPreview}>
+              ≈ {Math.round(displayToKg(Number(weight), 'lbs') * 10) / 10} kg
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.privacyBox}>
@@ -434,6 +584,52 @@ const styles = StyleSheet.create({
   },
   measureCol: {
     flex: 1,
+  },
+  unitSwitch: {
+    flexDirection: 'row',
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    borderRadius: 9,
+    padding: 2,
+    gap: 2,
+  },
+  unitSwitchBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
+  unitSwitchBtnActive: {
+    backgroundColor: colors.limeSoft,
+  },
+  unitSwitchText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.muted,
+    textTransform: 'uppercase',
+  },
+  unitSwitchTextActive: {
+    color: colors.lime,
+  },
+  ftInputWrap: {
+    flex: 1,
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  ftInput: {
+    paddingRight: 36,
+  },
+  ftSuffix: {
+    position: 'absolute',
+    right: 14,
+    color: colors.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  heightPreview: {
+    fontSize: 11,
+    color: '#9db188',
+    marginTop: -2,
   },
   privacyBox: {
     padding: 15,

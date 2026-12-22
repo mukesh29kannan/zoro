@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Check, ChevronRight, Plus, Search, Trash2, TrendingUp, Trophy } from 'lucide-react';
+import { Check, ChevronRight, Plus, Search, Trash2, TrendingUp, Trophy, X } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useReducedMotion } from 'motion/react';
 import { ExercisePhotos, exerciseCatalog, type Guide } from './workout-session';
@@ -310,6 +310,19 @@ export function ExerciseGallery({
               setVisibleCount(24);
             }}
           />
+          {query && (
+            <button
+              type="button"
+              className="search-clear-btn"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery('');
+                setVisibleCount(24);
+              }}
+            >
+              <X size={15} />
+            </button>
+          )}
         </label>
         <label>
           <span className="sr-only">Filter by muscle</span>

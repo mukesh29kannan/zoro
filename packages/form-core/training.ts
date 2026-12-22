@@ -4,8 +4,15 @@ import { isProfile, type Profile } from './profile.ts';
 import { isAppSettings, type AppSettings } from './units.ts';
 
 export type SetTag = 'normal' | 'drop' | 'failure';
-export type SetLog = { reps: number; weight: number; done: boolean; tag?: SetTag };
-export type ExerciseLog = { name: string; sets: SetLog[]; note?: string };
+export type SetLog = { reps: number; weight: number; done: boolean; tag?: SetTag; durationSec?: number };
+export type ExerciseKind = 'reps' | 'timed';
+export type ExerciseLog = {
+  name: string;
+  sets: SetLog[];
+  note?: string;
+  supersetGroup?: string;
+  kind?: ExerciseKind;
+};
 export type WarmupLog = { name: string; dose: string; done: boolean; guideName: string; note: string };
 export type BodyWeightEntry = { date: string; weightKg: number };
 export type CustomExercise = {
@@ -49,6 +56,7 @@ export type Store = {
   bodyWeightLog?: BodyWeightEntry[];
   exerciseNotes?: Record<string, string>;
   customExercises?: CustomExercise[];
+  lastBackupAt?: string;
 };
 
 export const initialStore: Store = { version: 1, sessions: [], steps: {}, draft: null };
@@ -170,8 +178,36 @@ export function isStore(value: unknown): value is Store {
   const v = value as Store;
   if (v.profile !== undefined && !isProfile(v.profile)) return false;
   if (v.health !== undefined && !isHealthSnapshot(v.health)) return false;
-  if (v.preferences !== undefined && !isPreferences(v.preferences)) return false;
   if (v.settings !== undefined && !isAppSettings(v.settings)) return false;
+  if (v.lastBackupAt !== undefined && !validDay(v.lastBackupAt)) return false;
+
+  if (
+    v.customExercises !== undefined &&
+    (!Array.isArray(v.customExercises) ||
+      v.customExercises.length > 100 ||
+      !v.customExercises.every(
+        c =>
+          !!c &&
+          typeof c === 'object' &&
+          typeof c.name === 'string' &&
+          !!c.name.trim() &&
+          c.name.length <= 80 &&
+          Array.isArray(c.muscles) &&
+          c.muscles.length > 0 &&
+          c.muscles.length <= 5 &&
+          c.muscles.every(m => typeof m === 'string' && !!m.trim() && m.length <= 40) &&
+          typeof c.equipment === 'string' &&
+          !!c.equipment.trim() &&
+          c.equipment.length <= 50 &&
+          (c.instructions === undefined ||
+            (Array.isArray(c.instructions) && c.instructions.every(t => typeof t === 'string' && t.length <= 500)))
+      ))
+  ) {
+    return false;
+  }
+
+  const customExerciseNames = (v.customExercises ?? []).map(c => c.name);
+  if (v.preferences !== undefined && !isPreferences(v.preferences, customExerciseNames)) return false;
 
   if (
     v.bodyWeightLog !== undefined &&
@@ -201,34 +237,13 @@ export function isStore(value: unknown): value is Store {
     return false;
   }
 
-  if (
-    v.customExercises !== undefined &&
-    (!Array.isArray(v.customExercises) ||
-      v.customExercises.length > 100 ||
-      !v.customExercises.every(
-        c =>
-          !!c &&
-          typeof c === 'object' &&
-          typeof c.name === 'string' &&
-          !!c.name.trim() &&
-          c.name.length <= 80 &&
-          Array.isArray(c.muscles) &&
-          c.muscles.length > 0 &&
-          c.muscles.length <= 5 &&
-          c.muscles.every(m => typeof m === 'string' && !!m.trim() && m.length <= 40) &&
-          typeof c.equipment === 'string' &&
-          !!c.equipment.trim() &&
-          c.equipment.length <= 50 &&
-          (c.instructions === undefined ||
-            (Array.isArray(c.instructions) && c.instructions.every(t => typeof t === 'string' && t.length <= 500)))
-      ))
-  ) {
-    return false;
-  }
-
   const named = (n: unknown) => typeof n === 'string' && !!n.trim() && n.length <= 150;
   const noteValid = (n: unknown) => n === undefined || (typeof n === 'string' && n.length <= 1000);
   const tagValid = (t: unknown) => t === undefined || t === 'normal' || t === 'drop' || t === 'failure';
+  const supersetValid = (g: unknown) => g === undefined || (typeof g === 'string' && g.length > 0 && g.length <= 8);
+  const kindValid = (k: unknown) => k === undefined || k === 'reps' || k === 'timed';
+  const durationValid = (d: unknown) =>
+    d === undefined || (Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 3600);
 
   const exercisesValid = (es: ExerciseLog[]) =>
     Array.isArray(es) &&
@@ -238,6 +253,8 @@ export function isStore(value: unknown): value is Store {
         !!e &&
         named(e.name) &&
         noteValid(e.note) &&
+        supersetValid(e.supersetGroup) &&
+        kindValid(e.kind) &&
         Array.isArray(e.sets) &&
         e.sets.length > 0 &&
         e.sets.every(
@@ -248,7 +265,8 @@ export function isStore(value: unknown): value is Store {
             Number.isFinite(s.weight) &&
             s.weight >= 0 &&
             typeof s.done === 'boolean' &&
-            tagValid(s.tag)
+            tagValid(s.tag) &&
+            durationValid(s.durationSec)
         )
     );
 

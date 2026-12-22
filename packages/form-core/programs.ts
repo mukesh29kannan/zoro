@@ -1,4 +1,5 @@
-import type { Session } from './training.ts';
+import type { CustomExercise, Session } from './training.ts';
+import { validDay } from './health-import.ts';
 import { exerciseNames } from './exercise-names.ts';
 import { profileFacts, type Profile } from './profile.ts';
 
@@ -6,13 +7,19 @@ export { exerciseNames } from './exercise-names.ts';
 
 export type ProgramDay = { name: string; exercises: string[] };
 export type Program = { id: string; name: string; description: string; days: (ProgramDay | null)[]; custom?: boolean };
+export type ProgressionCycle = { startDate: string; weeks: 4 | 8 | 12; deloadWeek: boolean };
 export type Answers = {
   experience: 'new' | 'some' | 'experienced';
   days: number;
   goal: 'strength' | 'muscle' | 'general';
   equipment: 'gym' | 'dumbbells' | 'bodyweight';
 };
-export type Preferences = { programId: string; customPrograms: Program[]; answers?: Answers };
+export type Preferences = {
+  programId: string;
+  customPrograms: Program[];
+  answers?: Answers;
+  cycle?: ProgressionCycle;
+};
 
 const upper = ['Bench press', 'Lat pulldown', 'Seated dumbbell press', 'Seated cable row', 'Dumbbell curl'];
 const lower = ['Back squat', 'Romanian deadlift', 'Leg press', 'Standing calf raise', 'Cable crunch'];
@@ -196,9 +203,10 @@ function recommendRoutine(a: Answers): { id: string; reason: string } {
       };
 }
 
-export function isProgram(value: unknown): value is Program {
+export function isProgram(value: unknown, extraExerciseNames: string[] = []): value is Program {
   if (!value || typeof value !== 'object') return false;
   const p = value as Program;
+  const allowed = extraExerciseNames.length > 0 ? new Set([...exerciseNames, ...extraExerciseNames]) : null;
   return (
     typeof p.id === 'string' &&
     p.id.startsWith('custom-') &&
@@ -223,20 +231,31 @@ export function isProgram(value: unknown): value is Program {
           d.exercises.length > 0 &&
           d.exercises.length <= 12 &&
           new Set(d.exercises).size === d.exercises.length &&
-          d.exercises.every(n => exerciseNames.includes(n)))
+          d.exercises.every(n => (allowed ? allowed.has(n) : exerciseNames.includes(n))))
     )
   );
 }
 
-export function isPreferences(value: unknown): value is Preferences {
+export function isProgressionCycle(value: unknown): value is ProgressionCycle {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const c = value as ProgressionCycle;
+  return (
+    validDay(c.startDate) &&
+    (c.weeks === 4 || c.weeks === 8 || c.weeks === 12) &&
+    typeof c.deloadWeek === 'boolean'
+  );
+}
+
+export function isPreferences(value: unknown, extraExerciseNames: string[] = []): value is Preferences {
   if (!value || typeof value !== 'object') return false;
   const p = value as Preferences;
   const a = p.answers;
   return (
     Array.isArray(p.customPrograms) &&
-    p.customPrograms.every(isProgram) &&
+    p.customPrograms.every(cp => isProgram(cp, extraExerciseNames)) &&
     new Set(p.customPrograms.map(c => c.id)).size === p.customPrograms.length &&
     [...programs, ...p.customPrograms].some(c => c.id === p.programId) &&
+    (p.cycle === undefined || isProgressionCycle(p.cycle)) &&
     (a === undefined ||
       (!!a &&
         ['new', 'some', 'experienced'].includes(a.experience) &&
@@ -246,6 +265,114 @@ export function isPreferences(value: unknown): value is Preferences {
         ['strength', 'muscle', 'general'].includes(a.goal) &&
         ['gym', 'dumbbells', 'bodyweight'].includes(a.equipment)))
   );
+}
+
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += B64_CHARS[(n >> 18) & 63];
+    out += B64_CHARS[(n >> 12) & 63];
+    if (i + 1 < bytes.length) out += B64_CHARS[(n >> 6) & 63];
+    if (i + 2 < bytes.length) out += B64_CHARS[n & 63];
+  }
+  return out;
+}
+
+function base64UrlToBytes(input: string): Uint8Array | null {
+  const clean = input.trim().replace(/=+$/, '');
+  if (!clean || /[^A-Za-z0-9\-_]/.test(clean)) return null;
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_CHARS.indexOf(clean[i]);
+    const c1 = i + 1 < clean.length ? B64_CHARS.indexOf(clean[i + 1]) : 0;
+    const c2 = i + 2 < clean.length ? B64_CHARS.indexOf(clean[i + 2]) : 0;
+    const c3 = i + 3 < clean.length ? B64_CHARS.indexOf(clean[i + 3]) : 0;
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null;
+    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    bytes.push((n >> 16) & 255);
+    if (i + 2 < clean.length) bytes.push((n >> 8) & 255);
+    if (i + 3 < clean.length) bytes.push(n & 255);
+  }
+  return new Uint8Array(bytes);
+}
+
+/**
+ * Encodes a training split (plus any custom exercises it references) into a compact,
+ * URL-safe token for zero-backend sharing via `#split=<token>` or `FORM-SPLIT:<token>`.
+ */
+export function encodeSharedSplit(program: Program, customExercises: CustomExercise[] = []): string {
+  const used = new Set(program.days.flatMap(d => d?.exercises ?? []));
+  const includedCustom = customExercises.filter(c => used.has(c.name));
+  const payload = {
+    v: 1,
+    n: program.name.slice(0, 80),
+    d: program.description.slice(0, 500),
+    w: program.days.map(day => (day ? [day.name.slice(0, 60), day.exercises.slice(0, 12)] : null)),
+    ...(includedCustom.length > 0 ? { c: includedCustom } : {}),
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  return bytesToBase64Url(bytes);
+}
+
+export function decodeSharedSplit(
+  rawInput: string,
+  newId = `custom-shared-${Date.now().toString(36)}`
+): { program: Program; customExercises: CustomExercise[] } | null {
+  try {
+    let token = rawInput.trim();
+    const hashMatch = token.match(/#split=([A-Za-z0-9\-_]+)/);
+    if (hashMatch) token = hashMatch[1];
+    else if (token.startsWith('FORM-SPLIT:')) token = token.slice('FORM-SPLIT:'.length).trim();
+
+    if (token.length < 8 || token.length > 12000) return null;
+    const bytes = base64UrlToBytes(token);
+    if (!bytes) return null;
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+      v?: number;
+      n?: string;
+      d?: string;
+      w?: ([string, string[]] | null)[];
+      c?: CustomExercise[];
+    };
+    if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.w) || parsed.w.length !== 7) return null;
+
+    const customExercises: CustomExercise[] = Array.isArray(parsed.c)
+      ? parsed.c.filter(
+          c =>
+            !!c &&
+            typeof c.name === 'string' &&
+            !!c.name.trim() &&
+            c.name.length <= 80 &&
+            Array.isArray(c.muscles) &&
+            c.muscles.length > 0 &&
+            typeof c.equipment === 'string' &&
+            !!c.equipment.trim()
+        )
+      : [];
+
+    const program: Program = {
+      id: newId.startsWith('custom-') ? newId : `custom-${newId}`,
+      name: String(parsed.n ?? 'Shared split').trim(),
+      description: String(parsed.d ?? 'Shared FORM training split.').trim(),
+      custom: true,
+      days: parsed.w.map(item =>
+        item && Array.isArray(item) && typeof item[0] === 'string' && Array.isArray(item[1])
+          ? { name: item[0].trim(), exercises: item[1].map(String) }
+          : null
+      ),
+    };
+
+    if (!isProgram(program, customExercises.map(c => c.name))) return null;
+    return { program, customExercises };
+  } catch {
+    return null;
+  }
 }
 
 export function exerciseInsights(name: string, sessions: Session[]) {

@@ -19,6 +19,7 @@ export default function BodyWeightCard({ entries, profileWeightKg, unit, onLog, 
   const [adding, setAdding] = useState(false);
   const [range, setRange] = useState<30 | 90>(30);
   const [weightInput, setWeightInput] = useState('');
+  const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
@@ -57,7 +58,7 @@ export default function BodyWeightCard({ entries, profileWeightKg, unit, onLog, 
     <View style={styles.panel}>
       <View style={styles.header}>
         <View style={styles.headLeft}>
-          <Scale size={18} color={colors.lime} />
+          <Scale size={18} color={colors.cyan} />
           <View>
             <Text style={styles.title}>Body weight log</Text>
             <Text style={styles.sub}>
@@ -72,7 +73,7 @@ export default function BodyWeightCard({ entries, profileWeightKg, unit, onLog, 
           accessibilityLabel={adding ? 'Close weight input' : 'Log body weight'}
           onPress={() => (adding ? setAdding(false) : openAdd())}
         >
-          {adding ? <X size={17} color={colors.text} /> : <Plus size={18} color={colors.lime} />}
+          {adding ? <X size={17} color={colors.text} /> : <Plus size={18} color={colors.cyan} />}
         </Pressable>
       </View>
 
@@ -137,9 +138,31 @@ export default function BodyWeightCard({ entries, profileWeightKg, unit, onLog, 
                 <View key={entry.date} style={styles.entryRow}>
                   <Text style={styles.entryDate}>{entry.date}</Text>
                   <Text style={styles.entryVal}>{formatWeight(entry.weightKg, unit)}</Text>
-                  <Pressable style={styles.delBtn} onPress={() => onDelete(entry.date)}>
-                    <Trash2 size={13} color={colors.muted} />
-                  </Pressable>
+                  {confirmDeleteDate === entry.date ? (
+                    <View style={styles.confirmDelRow}>
+                      <Pressable
+                        style={styles.confirmDelBtn}
+                        onPress={() => {
+                          triggerHaptic('medium');
+                          onDelete(entry.date);
+                          setConfirmDeleteDate(null);
+                        }}
+                      >
+                        <Text style={styles.confirmDelText}>Delete</Text>
+                      </Pressable>
+                      <Pressable style={styles.cancelDelBtn} onPress={() => setConfirmDeleteDate(null)}>
+                        <X size={13} color={colors.muted} />
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable
+                      style={styles.delBtn}
+                      accessibilityLabel={`Delete body weight for ${entry.date}`}
+                      onPress={() => setConfirmDeleteDate(entry.date)}
+                    >
+                      <Trash2 size={13} color={colors.muted} />
+                    </Pressable>
+                  )}
                 </View>
               ))}
           </View>
@@ -241,8 +264,8 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   rangeChipActive: {
-    backgroundColor: colors.limeSoft,
-    borderColor: colors.limeBorder,
+    backgroundColor: colors.cyanSoft,
+    borderColor: colors.cyanBorder,
   },
   rangeText: {
     fontSize: 11,
@@ -250,11 +273,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   rangeTextActive: {
-    color: colors.lime,
+    color: colors.cyan,
   },
   deltaText: {
     fontSize: 12,
-    color: colors.lime,
+    color: colors.cyan,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -285,6 +308,30 @@ const styles = StyleSheet.create({
   delBtn: {
     width: 30,
     height: 30,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmDelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  confirmDelBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,107,107,0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,107,0.45)',
+  },
+  confirmDelText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#ff9696',
+  },
+  cancelDelBtn: {
+    width: 24,
+    height: 24,
     alignItems: 'center',
     justifyContent: 'center',
   },

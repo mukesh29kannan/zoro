@@ -19,18 +19,26 @@ import {
   Calculator,
   Check,
   ChevronRight,
+  Clock,
+  Copy,
   Dumbbell,
   Flame,
   Info,
+  Link2,
   List,
+  Pause,
+  Play,
   Plus,
+  Shuffle,
+  SkipForward,
   Sparkles,
   StickyNote,
+  Timer,
   Trash2,
   Trophy,
   X,
 } from 'lucide-react-native';
-import { suggestProgressiveOverload } from '../lib/coaching';
+import { isTimedExerciseName, suggestProgressiveOverload } from '../lib/coaching';
 import { exerciseCatalog } from '../lib/exercise-catalog';
 import { homeExerciseNames } from '../lib/exercise-names';
 import { deepClone } from '../lib/id';
@@ -45,9 +53,12 @@ import {
   type AppSettings,
   type WeightUnit,
 } from '../lib/units';
+import { alternativesFor } from '../lib/workout-selection';
+import { ExerciseGallery } from './ExerciseLibrary';
 import { ExercisePhotos } from './ExercisePhotos';
 import PlateCalculatorModal from './PlateCalculatorModal';
 import RestTimerBar from './RestTimerBar';
+import SheetModal from './SheetModal';
 import WorkoutEncouragement from './WorkoutEncouragement';
 import { colors } from '../theme';
 
@@ -104,9 +115,36 @@ export default function WorkoutSession({
   const [view, setView] = useState<'single' | 'all'>(initialView);
   const [detailTab, setDetailTab] = useState<'log' | 'guide'>('log');
   const [reviewFinish, setReviewFinish] = useState(false);
+  const [overloadApplied, setOverloadApplied] = useState(false);
   const [restTriggerKey, setRestTriggerKey] = useState(0);
   const [plateWeightKg, setPlateWeightKg] = useState<number | null>(null);
+  const [pickerMode, setPickerMode] = useState<'swap' | 'add' | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [holdRunning, setHoldRunning] = useState(false);
+  const [holdSec, setHoldSec] = useState(0);
   const scrollRef = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    if (!holdRunning) return;
+    const id = setInterval(() => setHoldSec(s => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [holdRunning]);
+
+  useEffect(() => {
+    setHoldRunning(false);
+    setHoldSec(0);
+  }, [active]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const startMs = draft.startedAt ? Date.parse(draft.startedAt) : Date.now();
+    const calc = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    calc();
+    const id = setInterval(calc, 1000);
+    return () => clearInterval(id);
+  }, [visible, draft.startedAt]);
+
+  const elapsedLabel = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`;
 
   const isWarmup = active < warmups.length;
   const warmup = isWarmup ? warmups[active] : null;
@@ -160,6 +198,7 @@ export default function WorkoutSession({
     setView('single');
     setDetailTab(info ? 'guide' : 'log');
     setReviewFinish(false);
+    setOverloadApplied(false);
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
@@ -225,6 +264,126 @@ export default function WorkoutSession({
       }
     }
     onChange(next);
+    setOverloadApplied(true);
+    setTimeout(() => setOverloadApplied(false), 2200);
+  }
+
+  function stepAllPendingWeights(deltaDisplay: number) {
+    if (!exercise) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    for (const s of next.exercises[exerciseIndex].sets) {
+      if (!s.done) {
+        const curDisplay = kgToDisplay(s.weight, unit);
+        const nextDisplay = Math.max(0, Math.round((curDisplay + deltaDisplay) * 10) / 10);
+        s.weight = Math.min(2000, displayToKg(nextDisplay, unit));
+      }
+    }
+    onChange(next);
+  }
+
+  function copyFirstSetToAll() {
+    if (!exercise || exercise.sets.length < 2) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    const first = next.exercises[exerciseIndex].sets[0];
+    for (let i = 1; i < next.exercises[exerciseIndex].sets.length; i++) {
+      if (!next.exercises[exerciseIndex].sets[i].done) {
+        next.exercises[exerciseIndex].sets[i].weight = first.weight;
+        next.exercises[exerciseIndex].sets[i].reps = first.reps;
+      }
+    }
+    onChange(next);
+  }
+
+  const isTimedMode = exercise
+    ? exercise.kind
+      ? exercise.kind === 'timed'
+      : isTimedExerciseName(exercise.name)
+    : false;
+
+  function toggleExerciseKind() {
+    if (!exercise) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    next.exercises[exerciseIndex].kind = isTimedMode ? 'reps' : 'timed';
+    onChange(next);
+  }
+
+  function toggleSupersetWithNext() {
+    if (!exercise) return;
+    triggerHaptic('light');
+    const next = deepClone(draft);
+    const cur = next.exercises[exerciseIndex];
+    if (cur.supersetGroup) {
+      const grp = cur.supersetGroup;
+      cur.supersetGroup = undefined;
+      const partner = next.exercises[exerciseIndex + 1];
+      if (partner?.supersetGroup === grp) partner.supersetGroup = undefined;
+    } else if (exerciseIndex + 1 < next.exercises.length) {
+      const used = new Set(next.exercises.map(e => e.supersetGroup).filter(Boolean));
+      const letter = ['A', 'B', 'C', 'D', 'E', 'F'].find(l => !used.has(l)) ?? 'S';
+      cur.supersetGroup = letter;
+      next.exercises[exerciseIndex + 1].supersetGroup = letter;
+    }
+    onChange(next);
+  }
+
+  function logHoldToNextSet() {
+    if (!exercise || holdSec < 1) return;
+    triggerHaptic('medium');
+    const next = deepClone(draft);
+    const targetIdx = next.exercises[exerciseIndex].sets.findIndex(s => !s.done);
+    const idx = targetIdx >= 0 ? targetIdx : next.exercises[exerciseIndex].sets.length - 1;
+    next.exercises[exerciseIndex].kind = 'timed';
+    next.exercises[exerciseIndex].sets[idx].reps = holdSec;
+    next.exercises[exerciseIndex].sets[idx].durationSec = holdSec;
+    next.exercises[exerciseIndex].sets[idx].done = true;
+    onChange(next);
+    setHoldRunning(false);
+    setHoldSec(0);
+    setRestTriggerKey(k => k + 1);
+  }
+
+  function buildSetsForExercise(exerciseName: string): SetLog[] {
+    const prev = [...sessions]
+      .reverse()
+      .flatMap(s => s.exercises)
+      .find(e => e.name === exerciseName);
+    return Array.from({ length: 3 }, (_, i) => ({
+      weight: prev?.sets[i]?.weight ?? prev?.sets[0]?.weight ?? 0,
+      reps: prev?.sets[i]?.reps ?? 10,
+      done: false,
+    }));
+  }
+
+  function handlePickMidSessionExercise(chosenName: string) {
+    if (!pickerMode) return;
+    if (draft.exercises.some(e => e.name === chosenName)) {
+      setPickerMode(null);
+      return;
+    }
+    triggerHaptic('medium');
+    const next = deepClone(draft);
+    if (pickerMode === 'swap' && exercise && exerciseIndex >= 0) {
+      next.exercises[exerciseIndex] = {
+        name: chosenName,
+        sets: buildSetsForExercise(chosenName),
+      };
+      onChange(next);
+      setPickerMode(null);
+      setOverloadApplied(false);
+    } else if (pickerMode === 'add' && next.exercises.length < 15) {
+      next.exercises.push({
+        name: chosenName,
+        sets: buildSetsForExercise(chosenName),
+      });
+      next.activeIndex = warmups.length + next.exercises.length - 1;
+      onChange(next);
+      setPickerMode(null);
+      setView('single');
+      setDetailTab('log');
+    }
   }
 
   function completeWarmup() {
@@ -253,14 +412,20 @@ export default function WorkoutSession({
     <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       {visible ? <KeepAwakeGuard /> : null}
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={[styles.root, { paddingTop: Math.max(insets.top, 12) }]}
       >
         <View style={styles.heading}>
           <View style={styles.flex1}>
-            <Text style={styles.eyebrow}>
-              {draft.rotation ? `WEEK ${draft.rotation}` : 'SAVED SESSION'} · YOUR TRAINING SESSION
-            </Text>
+            <View style={styles.eyebrowRow}>
+              <Text style={styles.eyebrow}>
+                {draft.rotation ? `WEEK ${draft.rotation}` : 'SAVED SESSION'}
+              </Text>
+              <View style={styles.elapsedPill}>
+                <Clock size={11} color={colors.lime} />
+                <Text style={styles.elapsedText}>{elapsedLabel}</Text>
+              </View>
+            </View>
             <Text style={styles.title} numberOfLines={1}>
               {draft.name} {draft.name === 'Upper' || draft.name === 'Lower' ? 'body' : 'day'}
             </Text>
@@ -365,9 +530,13 @@ export default function WorkoutSession({
                 <View key={e.name} style={styles.listRow}>
                   <ExercisePhotos name={e.name} compact />
                   <Pressable style={styles.rowMain} onPress={() => go(i + warmups.length)}>
-                    <Text style={styles.rowName}>{e.name}</Text>
+                    <Text style={styles.rowName}>
+                      {e.supersetGroup ? `[SS ${e.supersetGroup}] ` : ''}
+                      {e.name}
+                    </Text>
                     <Text style={styles.rowSub}>
                       {e.sets.length} sets · {e.sets.filter(s => s.done).length} completed
+                      {e.kind === 'timed' ? ' · Timed' : ''}
                       {e.note ? ' · Has note' : ''}
                     </Text>
                   </Pressable>
@@ -376,6 +545,13 @@ export default function WorkoutSession({
                   </Pressable>
                 </View>
               ))}
+
+              {draft.exercises.length < 15 ? (
+                <Pressable style={styles.addExerciseBtn} onPress={() => setPickerMode('add')}>
+                  <Plus size={16} color={colors.lime} />
+                  <Text style={styles.addExerciseBtnText}>Add exercise to this session</Text>
+                </Pressable>
+              ) : null}
 
               <Text style={styles.footnote}>
                 Tap an exercise to log it, or tap ⓘ to see how it’s done. Your place and completed sets save
@@ -429,7 +605,40 @@ export default function WorkoutSession({
                     <Text style={styles.tagText}>{guide.muscles.join(' · ')}</Text>
                   </View>
                 ) : null}
+                {!isWarmup && exercise?.supersetGroup ? (
+                  <View style={[styles.tagChip, styles.supersetChip]}>
+                    <Link2 size={11} color={colors.lime} />
+                    <Text style={[styles.tagText, { color: colors.lime }]}>
+                      Superset {exercise.supersetGroup}
+                    </Text>
+                  </View>
+                ) : null}
               </View>
+
+              {!isWarmup && exercise ? (
+                <View style={styles.modePillsRow}>
+                  <Pressable
+                    style={[styles.modePill, isTimedMode && styles.modePillActive]}
+                    onPress={toggleExerciseKind}
+                  >
+                    <Timer size={12} color={isTimedMode ? colors.lime : colors.muted} />
+                    <Text style={[styles.modePillText, isTimedMode && { color: colors.lime }]}>
+                      {isTimedMode ? 'Timed (sec)' : 'Reps mode'}
+                    </Text>
+                  </Pressable>
+                  {exerciseIndex + 1 < draft.exercises.length || exercise.supersetGroup ? (
+                    <Pressable
+                      style={[styles.modePill, !!exercise.supersetGroup && styles.modePillActive]}
+                      onPress={toggleSupersetWithNext}
+                    >
+                      <Link2 size={12} color={exercise.supersetGroup ? colors.lime : colors.muted} />
+                      <Text style={[styles.modePillText, !!exercise.supersetGroup && { color: colors.lime }]}>
+                        {exercise.supersetGroup ? `Unlink SS ${exercise.supersetGroup}` : 'Link Superset'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              ) : null}
 
               <ExercisePhotos name={guideName} />
 
@@ -452,13 +661,19 @@ export default function WorkoutSession({
                   </Text>
                 </Pressable>
                 {!isWarmup ? (
-                  <Pressable
-                    style={styles.plateBtn}
-                    onPress={() => setPlateWeightKg(maxActiveWeightKg)}
-                  >
-                    <Calculator size={13} color={colors.lime} />
-                    <Text style={styles.plateBtnText}>Plates</Text>
-                  </Pressable>
+                  <View style={styles.toolChipsRow}>
+                    <Pressable style={styles.plateBtn} onPress={() => setPickerMode('swap')}>
+                      <Shuffle size={13} color={colors.lime} />
+                      <Text style={styles.plateBtnText}>Swap</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.plateBtn}
+                      onPress={() => setPlateWeightKg(maxActiveWeightKg)}
+                    >
+                      <Calculator size={13} color={colors.lime} />
+                      <Text style={styles.plateBtnText}>Plates</Text>
+                    </Pressable>
+                  </View>
                 ) : null}
               </View>
 
@@ -513,6 +728,10 @@ export default function WorkoutSession({
                       {warmup.done ? 'Warm-up completed' : 'Mark warm-up complete'}
                     </Text>
                   </Pressable>
+                  <Pressable style={styles.skipWarmupBtn} onPress={() => go(warmups.length)}>
+                    <SkipForward size={15} color={colors.muted} />
+                    <Text style={styles.skipWarmupText}>Skip warm-ups → Jump to Exercise 1</Text>
+                  </Pressable>
                 </View>
               ) : exercise ? (
                 <View style={styles.setsWrap}>
@@ -547,7 +766,7 @@ export default function WorkoutSession({
                         <Text style={styles.coachSub}>{overload.detail}</Text>
                       </View>
                       <Pressable style={styles.coachApplyBtn} onPress={applyOverloadSuggestion}>
-                        <Text style={styles.coachApplyText}>Apply</Text>
+                        <Text style={styles.coachApplyText}>{overloadApplied ? 'Applied ✓' : 'Apply'}</Text>
                       </Pressable>
                     </View>
                   ) : null}
@@ -559,10 +778,47 @@ export default function WorkoutSession({
                     </View>
                   ) : null}
 
+                  {isTimedMode ? (
+                    <View style={styles.holdTimerCard}>
+                      <View>
+                        <Text style={styles.eyebrow}>LIVE HOLD STOPWATCH</Text>
+                        <Text style={styles.holdTimerClock}>
+                          {Math.floor(holdSec / 60)}:{String(holdSec % 60).padStart(2, '0')}
+                        </Text>
+                      </View>
+                      <View style={styles.holdTimerBtns}>
+                        <Pressable
+                          style={styles.holdActionBtn}
+                          onPress={() => {
+                            triggerHaptic('light');
+                            setHoldRunning(r => !r);
+                          }}
+                        >
+                          {holdRunning ? (
+                            <Pause size={15} color={colors.lime} />
+                          ) : (
+                            <Play size={15} color={colors.lime} />
+                          )}
+                          <Text style={styles.holdActionText}>{holdRunning ? 'Pause' : 'Start'}</Text>
+                        </Pressable>
+                        <Pressable
+                          style={[styles.holdLogBtn, holdSec < 1 && styles.disabled]}
+                          disabled={holdSec < 1}
+                          onPress={logHoldToNextSet}
+                        >
+                          <Check size={15} color={colors.limeInk} />
+                          <Text style={styles.holdLogText}>Log {holdSec}s</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ) : null}
+
                   <View style={styles.setHeaderRow}>
                     <Text style={[styles.setHeaderLabel, { width: 38 }]}>SET</Text>
                     <Text style={[styles.setHeaderLabel, { flex: 1 }]}>WEIGHT ({unit.toUpperCase()})</Text>
-                    <Text style={[styles.setHeaderLabel, { flex: 1 }]}>REPS</Text>
+                    <Text style={[styles.setHeaderLabel, { flex: 1 }]}>
+                      {isTimedMode ? 'SECONDS' : 'REPS'}
+                    </Text>
                     <Text style={[styles.setHeaderLabel, { width: 48 }]}>DONE</Text>
                     {exercise.sets.length > 1 ? <View style={{ width: 28 }} /> : null}
                   </View>
@@ -582,6 +838,7 @@ export default function WorkoutSession({
                         key={`${exercise.name}-${si}-${unit}`}
                         index={si}
                         set={s}
+                        prevSet={previous?.sets[si]}
                         unit={unit}
                         isNewPR={isNewPR}
                         canRemove={exercise.sets.length > 1}
@@ -598,6 +855,31 @@ export default function WorkoutSession({
                       />
                     );
                   })}
+
+                  <View style={styles.quickSteppersRow}>
+                    <Pressable
+                      style={styles.stepperChip}
+                      onPress={() => stepAllPendingWeights(unit === 'kg' ? -2.5 : -5)}
+                    >
+                      <Text style={styles.stepperChipText}>
+                        {unit === 'kg' ? '-2.5 kg' : '-5 lbs'}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.stepperChip}
+                      onPress={() => stepAllPendingWeights(unit === 'kg' ? 2.5 : 5)}
+                    >
+                      <Text style={styles.stepperChipText}>
+                        {unit === 'kg' ? '+2.5 kg' : '+5 lbs'}
+                      </Text>
+                    </Pressable>
+                    {exercise.sets.length >= 2 ? (
+                      <Pressable style={styles.stepperChip} onPress={copyFirstSetToAll}>
+                        <Copy size={12} color={colors.lime} />
+                        <Text style={styles.stepperChipText}>Copy Set 1 → All</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
 
                   <View style={styles.setActionsRow}>
                     <Pressable
@@ -729,6 +1011,46 @@ export default function WorkoutSession({
         barWeightKg={settings.barbellWeightKg}
         onClose={() => setPlateWeightKg(null)}
       />
+
+      <SheetModal
+        visible={pickerMode !== null}
+        title={pickerMode === 'swap' ? `Swap ${exercise?.name ?? 'exercise'}` : 'Add exercise'}
+        eyebrow={pickerMode === 'swap' ? 'BUSY GYM · QUICK SWAP' : 'MID-SESSION ADD'}
+        onClose={() => setPickerMode(null)}
+      >
+        <View style={{ gap: 14 }}>
+          {pickerMode === 'swap' && exercise ? (
+            (() => {
+              const quickAlts = alternativesFor(
+                exercise.name,
+                draft.exercises.map(e => e.name)
+              ).filter(a => a !== exercise.name);
+              return quickAlts.length > 0 ? (
+                <View style={{ gap: 8 }}>
+                  <Text style={styles.eyebrow}>RECOMMENDED ALTERNATIVES</Text>
+                  <View style={styles.altChipGrid}>
+                    {quickAlts.map(alt => (
+                      <Pressable
+                        key={alt}
+                        style={styles.altChip}
+                        onPress={() => handlePickMidSessionExercise(alt)}
+                      >
+                        <Text style={styles.altChipText}>{alt}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ) : null;
+            })()
+          ) : null}
+          <ExerciseGallery
+            customExercises={customExercises}
+            selected={draft.exercises.map(e => e.name)}
+            onView={handlePickMidSessionExercise}
+            onToggle={handlePickMidSessionExercise}
+          />
+        </View>
+      </SheetModal>
     </Modal>
   );
 }
@@ -736,6 +1058,7 @@ export default function WorkoutSession({
 function SetRowItem({
   index,
   set,
+  prevSet,
   unit,
   isNewPR,
   canRemove,
@@ -747,6 +1070,7 @@ function SetRowItem({
 }: {
   index: number;
   set: SetLog;
+  prevSet?: SetLog;
   unit: WeightUnit;
   isNewPR: boolean;
   canRemove: boolean;
@@ -758,10 +1082,20 @@ function SetRowItem({
 }) {
   const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
   const [repsText, setRepsText] = useState(String(set.reps));
+  const [weightFocused, setWeightFocused] = useState(false);
+  const [repsFocused, setRepsFocused] = useState(false);
 
   useEffect(() => {
-    setWeightText(String(kgToDisplay(set.weight, unit)));
-  }, [unit]);
+    if (!weightFocused) {
+      setWeightText(String(kgToDisplay(set.weight, unit)));
+    }
+  }, [set.weight, unit, weightFocused]);
+
+  useEffect(() => {
+    if (!repsFocused) {
+      setRepsText(String(set.reps));
+    }
+  }, [set.reps, repsFocused]);
 
   const tag = set.tag ?? 'normal';
   const tagText = tag === 'drop' ? 'D' : tag === 'failure' ? 'F' : String(index + 1);
@@ -791,7 +1125,9 @@ function SetRowItem({
         <TextInput
           style={[styles.setInput, set.done && styles.setInputDone]}
           keyboardType="decimal-pad"
+          selectTextOnFocus
           value={weightText}
+          onFocus={() => setWeightFocused(true)}
           onChangeText={t => {
             const clean = t.replace(',', '.');
             setWeightText(clean);
@@ -802,13 +1138,18 @@ function SetRowItem({
               onWeightChangeKg(Math.max(0, Math.min(2000, displayToKg(parsed, unit))));
             }
           }}
-          onBlur={() => setWeightText(String(kgToDisplay(set.weight, unit)))}
+          onBlur={() => {
+            setWeightFocused(false);
+            setWeightText(String(kgToDisplay(set.weight, unit)));
+          }}
         />
 
         <TextInput
           style={[styles.setInput, set.done && styles.setInputDone]}
           keyboardType="number-pad"
+          selectTextOnFocus
           value={repsText}
+          onFocus={() => setRepsFocused(true)}
           onChangeText={t => {
             setRepsText(t);
             const parsed = Number(t);
@@ -818,7 +1159,10 @@ function SetRowItem({
               onRepsChange(Math.max(0, Math.min(500, Math.floor(parsed))));
             }
           }}
-          onBlur={() => setRepsText(String(set.reps))}
+          onBlur={() => {
+            setRepsFocused(false);
+            setRepsText(String(set.reps));
+          }}
         />
 
         <Pressable
@@ -835,6 +1179,12 @@ function SetRowItem({
           </Pressable>
         ) : null}
       </View>
+
+      {prevSet && !isNewPR ? (
+        <Text style={styles.prevSetHint}>
+          Last: {formatWeight(prevSet.weight, unit)} × {prevSet.reps}
+        </Text>
+      ) : null}
 
       {isNewPR ? (
         <View style={styles.inlinePR}>
@@ -862,10 +1212,195 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
   },
   eyebrow: {
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 1.3,
+    letterSpacing: 1.2,
     color: '#a4aa9d',
+  },
+  eyebrowRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  elapsedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  elapsedText: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.lime,
+    fontVariant: ['tabular-nums'],
+  },
+  toolChipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: 'auto',
+  },
+  addExerciseBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    minHeight: 46,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: colors.limeBorder,
+    backgroundColor: 'rgba(199,250,101,0.06)',
+    marginTop: 10,
+  },
+  addExerciseBtnText: {
+    color: colors.lime,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  skipWarmupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+  },
+  skipWarmupText: {
+    color: colors.muted,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  quickSteppersRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 4,
+  },
+  stepperChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  stepperChipText: {
+    color: colors.textSoft,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  prevSetHint: {
+    fontSize: 10.5,
+    color: '#8f9c82',
+    paddingLeft: 44,
+  },
+  altChipGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  altChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  altChipText: {
+    color: colors.lime,
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  supersetChip: {
+    backgroundColor: colors.limeSoft,
+    borderColor: colors.limeBorder,
+  },
+  modePillsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 4,
+  },
+  modePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  modePillActive: {
+    backgroundColor: colors.limeSoft,
+    borderColor: colors.limeBorder,
+  },
+  modePillText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.muted,
+  },
+  holdTimerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 13,
+    borderRadius: 16,
+    backgroundColor: colors.cyanSoft,
+    borderWidth: 1,
+    borderColor: colors.cyanBorder,
+  },
+  holdTimerClock: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: colors.cyan,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
+  holdTimerBtns: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  holdActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  holdActionText: {
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  holdLogBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: colors.lime,
+  },
+  holdLogText: {
+    color: colors.limeInk,
+    fontSize: 12,
+    fontWeight: '800',
   },
   title: {
     fontSize: 23,

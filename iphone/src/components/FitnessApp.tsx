@@ -19,8 +19,10 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
   Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Target,
@@ -34,7 +36,10 @@ import { useReducedMotion } from '../hooks/useReducedMotion';
 import { serializeBackup } from '../lib/backup';
 import {
   computeTieredAchievements,
+  computeWeeklyConsistencyStreak,
   computeWeeklyRecap,
+  getCycleStatus,
+  needsBackupReminder,
   type AchievementTierName,
 } from '../lib/coaching';
 import { generateId } from '../lib/id';
@@ -116,7 +121,26 @@ export default function FitnessApp() {
   const [customExerciseOpen, setCustomExerciseOpen] = useState(false);
   const [freestyleOpen, setFreestyleOpen] = useState(false);
   const [recapOpen, setRecapOpen] = useState(false);
+  const [confirmDiscardDraft, setConfirmDiscardDraft] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [undoToast, setUndoToast] = useState<{ label: string; onUndo: () => void } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [locked, setLocked] = useState(false);
+
+  const showUndo = useCallback((label: string, onUndo: () => void) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast({ label, onUndo });
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
   const [navWidth, setNavWidth] = useState(0);
   const [viewExercise, setViewExercise] = useState<string | null>(null);
   const [editingSession, setEditingSession] = useState<Session | null>(null);
@@ -290,6 +314,21 @@ export default function FitnessApp() {
   );
   const unlockedAchievements = tieredAchievements.filter(a => a.tierIndex > 0).length;
 
+  const weeklyStreak = useMemo(
+    () => computeWeeklyConsistencyStreak(data.sessions, program.days.filter(Boolean).length, now),
+    [data.sessions, program.days, now]
+  );
+
+  const cycleStatus = useMemo(
+    () => getCycleStatus(data.preferences?.cycle, now),
+    [data.preferences?.cycle, now]
+  );
+
+  const showBackupNudge = useMemo(
+    () => needsBackupReminder(data.sessions.length, data.lastBackupAt, now),
+    [data.sessions.length, data.lastBackupAt, now]
+  );
+
   const weeklyRecap = useMemo(
     () =>
       computeWeeklyRecap(
@@ -313,13 +352,25 @@ export default function FitnessApp() {
     });
   }, [ready, workout, program.name, steps, stepGoal]);
 
-  function scrollToSelection(view: 'single' | 'all' = 'single') {
+  function openRoutineCustomization(view: 'single' | 'all' = 'single') {
     setSessionView(view);
-    if (tab !== 'Overview' && tab !== 'Training') {
-      setTab('Overview');
+    if (tab !== 'Training') {
+      setTab('Training');
     } else if (selectionY.current > 0) {
       mainScrollRef.current?.scrollTo({ y: Math.max(0, selectionY.current - 12), animated: true });
     }
+  }
+
+  function quickStartHero() {
+    if (blocked) return;
+    triggerHaptic('medium');
+    if (data.draft) {
+      setSessionView('single');
+      setLogging(true);
+      return;
+    }
+    setSessionView('single');
+    proceedWorkout(workoutExercises);
   }
 
   function proceedWorkout(exercises: string[]) {
@@ -333,6 +384,9 @@ export default function FitnessApp() {
       customExercises.map(c => c.name)
     );
     draft.startedAt = new Date().toISOString();
+    if (settings.skipWarmups && draft.warmups) {
+      draft.activeIndex = draft.warmups.length;
+    }
     update({ ...data, draft });
     setLogging(true);
   }
@@ -348,6 +402,9 @@ export default function FitnessApp() {
       customExercises.map(c => c.name)
     );
     draft.startedAt = new Date().toISOString();
+    if (settings.skipWarmups && draft.warmups) {
+      draft.activeIndex = draft.warmups.length;
+    }
     update({ ...data, draft });
     setLogging(true);
   }
@@ -359,11 +416,31 @@ export default function FitnessApp() {
 
   function deleteCustomExercise(name: string) {
     if (blocked) return;
+    const usedInCustomSplit = (data.preferences?.customPrograms ?? []).some(p =>
+      p.days.some(d => d?.exercises.includes(name))
+    );
+    if (usedInCustomSplit) {
+      setNotice(`“${name}” is used in one of your custom splits. Remove it from that split first.`);
+      setViewExercise(null);
+      return;
+    }
+    setNotice('');
     update({
       ...data,
       customExercises: customExercises.filter(c => c.name !== name),
     });
     setViewExercise(null);
+  }
+
+  function discardDraft() {
+    if (blocked || !data.draft) return;
+    const removedDraft = data.draft;
+    triggerHaptic('medium');
+    update({ ...data, draft: null });
+    setConfirmDiscardDraft(false);
+    showUndo('Workout draft discarded', () => {
+      updateWith(prev => ({ ...prev, draft: removedDraft }));
+    });
   }
 
   function resumeWorkout() {
@@ -380,9 +457,21 @@ export default function FitnessApp() {
     setProfileOpen(false);
   }
 
-  function savePreferences(preferences: Preferences) {
+  function savePreferences(preferences: Preferences, extraCustomExercises?: CustomExercise[]) {
     if (blocked) return;
-    update({ ...data, preferences });
+    const mergedCustom = extraCustomExercises?.length
+      ? [
+          ...customExercises,
+          ...extraCustomExercises.filter(
+            inc => !customExercises.some(ex => ex.name.toLowerCase() === inc.name.toLowerCase())
+          ),
+        ]
+      : data.customExercises;
+    update({
+      ...data,
+      preferences,
+      ...(mergedCustom ? { customExercises: mergedCustom } : {}),
+    });
     setSelected(null);
     setPlanOpen(false);
     if (settings.reminders?.enabled) {
@@ -417,7 +506,11 @@ export default function FitnessApp() {
   }
 
   async function exportData() {
-    await shareJsonFile(serializeBackup(data), `form-backup-${dateKey()}.json`);
+    const stamped = { ...data, lastBackupAt: dateKey() };
+    await shareJsonFile(serializeBackup(stamped), `form-backup-${dateKey()}.json`);
+    if (!blocked) {
+      update(stamped, { defer: true });
+    }
   }
 
   function finishWorkout() {
@@ -481,12 +574,21 @@ export default function FitnessApp() {
 
   function deleteSession(sessionId: string) {
     if (blocked) return;
+    const removed = data.sessions.find(s => s.id === sessionId);
     update({
       ...data,
       sessions: data.sessions.filter(s => s.id !== sessionId),
     });
     setEditingSession(null);
     if (expandedSessionId === sessionId) setExpandedSessionId(null);
+    if (removed) {
+      showUndo(`Deleted “${removed.name}”`, () => {
+        updateWith(prev => ({
+          ...prev,
+          sessions: [...prev.sessions, removed].sort((a, b) => a.date.localeCompare(b.date)),
+        }));
+      });
+    }
   }
 
   function logBodyWeight(date: string, weightKg: number) {
@@ -645,6 +747,43 @@ export default function FitnessApp() {
           </View>
         ) : null}
 
+        {notice ? (
+          <Pressable style={styles.noticeBox} onPress={() => setNotice('')}>
+            <Text style={styles.noticeText}>{notice} (Tap to dismiss)</Text>
+          </Pressable>
+        ) : null}
+
+        {data.draft && !blocked && (tab === 'Overview' || tab === 'Training') ? (
+          <View style={styles.activeDraftBanner}>
+            <View style={styles.flex1}>
+              <Text style={styles.activeDraftEyebrow}>WORKOUT IN PROGRESS</Text>
+              <Text style={styles.activeDraftTitle}>{data.draft.name}</Text>
+              <Text style={styles.activeDraftSub}>
+                {data.draft.exercises.flatMap(e => e.sets).filter(s => s.done).length}/
+                {data.draft.exercises.reduce((n, e) => n + e.sets.length, 0)} sets completed
+              </Text>
+            </View>
+            <View style={styles.activeDraftActions}>
+              <Pressable style={styles.activeDraftResume} onPress={resumeWorkout}>
+                <Text style={styles.activeDraftResumeText}>Resume</Text>
+                <ArrowRight size={14} color={colors.limeInk} />
+              </Pressable>
+              {confirmDiscardDraft ? (
+                <Pressable style={styles.activeDraftDiscardConfirm} onPress={discardDraft}>
+                  <Text style={styles.activeDraftDiscardText}>Confirm</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  style={styles.activeDraftDiscard}
+                  onPress={() => setConfirmDiscardDraft(true)}
+                >
+                  <Text style={styles.activeDraftDiscardMuted}>Discard</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        ) : null}
+
         {blocked ? (
           <View style={[styles.panel, styles.recoveryPanel]}>
             <Text style={styles.panelTitle}>Your records are protected.</Text>
@@ -681,75 +820,9 @@ export default function FitnessApp() {
           />
         ) : null}
 
-        {tab === 'Overview' || tab === 'Training' ? (
+        {tab === 'Overview' ? (
           <>
-            {/* Active Training Plan */}
-            <View style={styles.panel}>
-              <Text style={styles.eyebrow}>YOUR TRAINING PLAN</Text>
-              <Text style={styles.planName}>{program.name}</Text>
-              <Text style={styles.muted}>
-                {program.days.filter(Boolean).length} training days · {7 - program.days.filter(Boolean).length} recovery
-                days
-              </Text>
-              <Pressable
-                style={[styles.secondaryBtnFull, !canEdit && styles.disabled]}
-                disabled={!canEdit}
-                onPress={() => setPlanOpen(true)}
-              >
-                <Text style={styles.secondaryText}>Change split</Text>
-                <SlidersHorizontal size={16} color={colors.textSoft} />
-              </Pressable>
-            </View>
-
-            {/* 7-Day Week Strip */}
-            <View style={styles.weekStrip}>
-              {schedule.map((dayName, i) => {
-                const date = new Date(weekStart);
-                date.setDate(date.getDate() + i);
-                const isToday = i === dayIndex;
-                const isChosen = workoutIndex === i && dayName !== 'Rest';
-                const completed = data.sessions.some(s => s.date === dateKey(date));
-                const isRest = dayName === 'Rest';
-                return (
-                  <Pressable
-                    key={i}
-                    disabled={isRest}
-                    style={[
-                      styles.dayCell,
-                      isToday && styles.dayToday,
-                      isChosen && styles.dayChosen,
-                      isRest && styles.dayRest,
-                    ]}
-                    onPress={() => {
-                      if (!isRest) {
-                        triggerHaptic('light');
-                        setSelected(i);
-                      }
-                    }}
-                  >
-                    <Text style={styles.dayTop}>{['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'][i]}</Text>
-                    <Text style={[styles.dayDate, isToday && { color: colors.lime }]}>{date.getDate()}</Text>
-                    <View style={styles.dayIconRow}>
-                      {completed ? (
-                        <Check size={14} color={colors.lime} />
-                      ) : isRest ? (
-                        <Text style={styles.restDash}>—</Text>
-                      ) : (
-                        <Dumbbell size={13} color={isChosen ? colors.lime : '#647053'} />
-                      )}
-                    </View>
-                    <Text
-                      style={[styles.dayName, isToday && { color: colors.lime }]}
-                      numberOfLines={1}
-                    >
-                      {isRest ? 'Rest' : dayName}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {/* Hero Workout Card */}
+            {/* Hero Workout Card — 1-Tap Start */}
             <View style={styles.heroCard}>
               <View style={styles.heroTop}>
                 <View style={styles.heroPill}>
@@ -782,25 +855,29 @@ export default function FitnessApp() {
                 </View>
                 <View style={styles.heroMetaItem}>
                   <Target size={14} color="#aebba2" />
-                  <Text style={styles.heroMetaText}>3 warm-ups + {workoutExercises.length * 3} sets</Text>
+                  <Text style={styles.heroMetaText}>
+                    {settings.skipWarmups ? `${workoutExercises.length * 3} sets` : `3 warm-ups + ${workoutExercises.length * 3} sets`}
+                  </Text>
                 </View>
               </View>
 
               <Pressable
                 style={[styles.heroPrimaryBtn, !canEdit && styles.disabled]}
                 disabled={!canEdit}
-                onPress={() => scrollToSelection('single')}
+                onPress={quickStartHero}
               >
-                <Text style={styles.heroPrimaryText}>Review & start workout</Text>
+                <Text style={styles.heroPrimaryText}>
+                  {data.draft ? `Resume ${data.draft.name}` : 'Start today’s workout'}
+                </Text>
                 <ArrowRight size={19} color={colors.limeInk} />
               </Pressable>
 
               <Pressable
                 style={styles.heroAllBtn}
                 disabled={!canEdit}
-                onPress={() => scrollToSelection('all')}
+                onPress={() => openRoutineCustomization('single')}
               >
-                <Text style={styles.heroAllText}>View all exercises</Text>
+                <Text style={styles.heroAllText}>Customize or swap exercises</Text>
                 <ChevronRight size={15} color="#d8eac4" />
               </Pressable>
 
@@ -865,11 +942,141 @@ export default function FitnessApp() {
                           : 'Auto-tracked via Android step sensor'
                         : 'Auto-tracked via iPhone Motion & Fitness'
                       : stepSensor.status === 'denied'
-                        ? 'Activity access needed · see Activity card'
+                        ? 'Activity access needed · see Activity tab'
                         : 'Automatic on phone motion sensor'}
                   </Text>
                 </View>
               </View>
+            </View>
+
+            {/* Stats Row */}
+            <View style={styles.statsRow}>
+              <StatCard
+                label="THIS WEEK"
+                value={String(weekSessions)}
+                suffix={`/ ${program.days.filter(Boolean).length}`}
+                note={weekSessions ? 'Keep going' : 'Fresh week'}
+              />
+              <StatCard
+                label="WEEKLY STREAK"
+                value={String(weeklyStreak)}
+                suffix={weeklyStreak === 1 ? 'wk' : 'wks'}
+                note="Rest-day safe"
+              />
+              <StatCard
+                label="TOTAL VOLUME"
+                value={formatVolumeNumber(totalVolume, unit)}
+                suffix={unit}
+                note="Every rep counts"
+              />
+            </View>
+
+            {showBackupNudge && !blocked ? (
+              <Pressable style={styles.backupNudge} onPress={() => void exportData()}>
+                <View style={styles.backupNudgeIcon}>
+                  <ShieldCheck size={18} color={colors.lime} />
+                </View>
+                <View style={styles.flex1}>
+                  <Text style={styles.backupNudgeTitle}>Protect your training history</Text>
+                  <Text style={styles.backupNudgeSub}>
+                    {data.lastBackupAt
+                      ? `Last backup ${data.lastBackupAt}. Tap to export a fresh copy.`
+                      : `${data.sessions.length} workouts saved locally. Export a 2-second backup.`}
+                  </Text>
+                </View>
+                <ArrowDownToLine size={16} color={colors.lime} />
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
+
+        {tab === 'Training' ? (
+          <>
+            {/* Active Training Plan */}
+            <View style={styles.panel}>
+              <Text style={styles.eyebrow}>YOUR TRAINING PLAN</Text>
+              <Text style={styles.planName}>{program.name}</Text>
+              <Text style={styles.muted}>
+                {program.days.filter(Boolean).length} training days · {7 - program.days.filter(Boolean).length} recovery
+                days · {unlockedAchievements}/{tieredAchievements.length} milestones
+              </Text>
+              {cycleStatus ? (
+                <View style={[styles.cycleBanner, cycleStatus.isDeload && styles.cycleBannerDeload]}>
+                  <Text style={[styles.cyclePhase, cycleStatus.isDeload && { color: '#ffd166' }]}>
+                    WEEK {cycleStatus.currentWeek} OF {cycleStatus.totalWeeks} · {cycleStatus.phase.toUpperCase()}
+                  </Text>
+                  <Text style={styles.cycleGuidance}>{cycleStatus.guidance}</Text>
+                </View>
+              ) : null}
+              <View style={styles.trainingPlanBtns}>
+                <Pressable
+                  style={[styles.secondaryBtnFlex, !canEdit && styles.disabled]}
+                  disabled={!canEdit}
+                  onPress={() => setPlanOpen(true)}
+                >
+                  <SlidersHorizontal size={15} color={colors.textSoft} />
+                  <Text style={styles.secondaryText}>Change split</Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.freestyleInlineBtn, !canEdit && styles.disabled]}
+                  disabled={!canEdit}
+                  onPress={() => {
+                    triggerHaptic('light');
+                    setFreestyleOpen(true);
+                  }}
+                >
+                  <Plus size={15} color={colors.lime} />
+                  <Text style={styles.freestyleHeroText}>Freestyle</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            {/* 7-Day Week Strip */}
+            <View style={styles.weekStrip}>
+              {schedule.map((dayName, i) => {
+                const date = new Date(weekStart);
+                date.setDate(date.getDate() + i);
+                const isToday = i === dayIndex;
+                const isChosen = workoutIndex === i && dayName !== 'Rest';
+                const completed = data.sessions.some(s => s.date === dateKey(date));
+                const isRest = dayName === 'Rest';
+                return (
+                  <Pressable
+                    key={i}
+                    disabled={isRest}
+                    style={[
+                      styles.dayCell,
+                      isToday && styles.dayToday,
+                      isChosen && styles.dayChosen,
+                      isRest && styles.dayRest,
+                    ]}
+                    onPress={() => {
+                      if (!isRest) {
+                        triggerHaptic('light');
+                        setSelected(i);
+                      }
+                    }}
+                  >
+                    <Text style={styles.dayTop}>{['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'][i]}</Text>
+                    <Text style={[styles.dayDate, isToday && { color: colors.lime }]}>{date.getDate()}</Text>
+                    <View style={styles.dayIconRow}>
+                      {completed ? (
+                        <Check size={14} color={colors.lime} />
+                      ) : isRest ? (
+                        <Text style={styles.restDash}>—</Text>
+                      ) : (
+                        <Dumbbell size={13} color={isChosen ? colors.lime : '#647053'} />
+                      )}
+                    </View>
+                    <Text
+                      style={[styles.dayName, isToday && { color: colors.lime }]}
+                      numberOfLines={1}
+                    >
+                      {isRest ? 'Rest' : dayName}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             {/* Workout Selection & Pre-Start Review */}
@@ -889,65 +1096,43 @@ export default function FitnessApp() {
               />
             </View>
 
-            {/* Stats Row */}
-            <View style={styles.statsRow}>
-              <StatCard
-                label="WORKOUTS THIS WEEK"
-                value={String(weekSessions)}
-                suffix={`/ ${program.days.filter(Boolean).length}`}
-                note={weekSessions ? 'Keep going' : 'Fresh week'}
-              />
-              <StatCard
-                label="TOTAL VOLUME"
-                value={formatVolumeNumber(totalVolume, unit)}
-                suffix={unit}
-                note="Every rep counts"
-              />
-              <StatCard
-                label="ACHIEVEMENTS"
-                value={String(unlockedAchievements).padStart(2, '0')}
-                suffix={`/ ${tieredAchievements.length}`}
-                note="Tiered badges"
-              />
-            </View>
-
             <MuscleHeatmapCard sessions={data.sessions} muscleLookup={muscleLookup} />
           </>
         ) : null}
 
-        {tab === 'Overview' || tab === 'Activity' ? (
-          <NativeActivityCard
-            todaySteps={steps}
-            stepsByDate={data.steps}
-            weekStepsTotal={weekStepsTotal}
-            stepGoal={stepGoal}
-            profile={data.profile}
-            status={stepSensor.status}
-            healthConnectStatus={stepSensor.healthConnectStatus}
-            syncing={stepSensor.syncing}
-            lastSyncedAt={stepSensor.lastSyncedAt}
-            onSyncNow={() => void stepSensor.syncNow()}
-            onRequestAccess={() => void stepSensor.requestAccess()}
-            onConnectHealthConnect={() => void stepSensor.connectHealthConnect()}
-            onOpenHealthConnectSettings={stepSensor.openHealthConnectSettings}
-          />
+        {tab === 'Activity' ? (
+          <>
+            <NativeActivityCard
+              todaySteps={steps}
+              stepsByDate={data.steps}
+              weekStepsTotal={weekStepsTotal}
+              stepGoal={stepGoal}
+              profile={data.profile}
+              status={stepSensor.status}
+              healthConnectStatus={stepSensor.healthConnectStatus}
+              syncing={stepSensor.syncing}
+              lastSyncedAt={stepSensor.lastSyncedAt}
+              onSyncNow={() => void stepSensor.syncNow()}
+              onRequestAccess={() => void stepSensor.requestAccess()}
+              onConnectHealthConnect={() => void stepSensor.connectHealthConnect()}
+              onOpenHealthConnectSettings={stepSensor.openHealthConnectSettings}
+            />
+            <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
+            <BodyWeightCard
+              entries={data.bodyWeightLog ?? []}
+              profileWeightKg={data.profile?.weightKg}
+              unit={unit}
+              onLog={logBodyWeight}
+              onDelete={deleteBodyWeight}
+            />
+          </>
         ) : null}
 
-        {tab === 'Overview' || tab === 'Activity' || tab === 'Achievements' ? (
+        {tab === 'Achievements' ? (
           <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
         ) : null}
 
-        {tab === 'Activity' ? (
-          <BodyWeightCard
-            entries={data.bodyWeightLog ?? []}
-            profileWeightKg={data.profile?.weightKg}
-            unit={unit}
-            onLog={logBodyWeight}
-            onDelete={deleteBodyWeight}
-          />
-        ) : null}
-
-        {tab === 'Overview' || tab === 'Activity' || tab === 'Training' ? (
+        {tab === 'Activity' || tab === 'Training' ? (
           <>
             {/* Trend Chart Panel */}
             <View style={styles.panel}>
@@ -1085,7 +1270,7 @@ export default function FitnessApp() {
                   <Pressable
                     style={styles.textBtn}
                     disabled={!canEdit}
-                    onPress={() => scrollToSelection('single')}
+                    onPress={quickStartHero}
                   >
                     <Text style={styles.textBtnLabel}>Start your first workout</Text>
                     <ArrowRight size={15} color={colors.lime} />
@@ -1255,6 +1440,23 @@ export default function FitnessApp() {
         </Animated.View>
       </ScrollView>
 
+      {undoToast ? (
+        <View style={[styles.undoToast, { bottom: Math.max(insets.bottom, 10) + 76 }]}>
+          <Text style={styles.undoToastText}>{undoToast.label}</Text>
+          <Pressable
+            style={styles.undoToastBtn}
+            onPress={() => {
+              triggerHaptic('light');
+              undoToast.onUndo();
+              setUndoToast(null);
+            }}
+          >
+            <RotateCcw size={13} color={colors.limeInk} />
+            <Text style={styles.undoToastBtnText}>Undo</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Floating Glassmorphism Bottom Navigation with Sliding Spring Pill */}
       <View style={[styles.mobileNavShell, { bottom: Math.max(insets.bottom, 10) }]}>
         <View
@@ -1315,7 +1517,7 @@ export default function FitnessApp() {
       </SheetModal>
 
       <SheetModal visible={profileOpen} title="Your profile" onClose={() => setProfileOpen(false)}>
-        <ProfileEditor profile={data.profile} onSave={saveProfile} />
+        <ProfileEditor profile={data.profile} defaultWeightUnit={unit} onSave={saveProfile} />
       </SheetModal>
 
       <SheetModal visible={backupOpen} title="Backup and transfer" onClose={() => setBackupOpen(false)}>
@@ -2268,6 +2470,206 @@ const styles = StyleSheet.create({
     backgroundColor: colors.errorBg,
     borderRadius: 12,
     padding: 13,
+  },
+  noticeBox: {
+    backgroundColor: colors.warnBg,
+    borderWidth: 1,
+    borderColor: colors.warnBorder,
+    borderRadius: 14,
+    padding: 13,
+  },
+  noticeText: {
+    color: '#e6deb8',
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  activeDraftBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 20,
+    padding: 15,
+    backgroundColor: '#222d1b',
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+  },
+  activeDraftEyebrow: {
+    fontSize: 8,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    color: colors.lime,
+  },
+  activeDraftTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
+    marginTop: 2,
+  },
+  activeDraftSub: {
+    fontSize: 11,
+    color: '#b0be9f',
+    marginTop: 2,
+  },
+  activeDraftActions: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  activeDraftResume: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.lime,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 11,
+  },
+  activeDraftResumeText: {
+    color: colors.limeInk,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  activeDraftDiscard: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  activeDraftDiscardMuted: {
+    fontSize: 11,
+    color: colors.muted,
+    fontWeight: '600',
+  },
+  activeDraftDiscardConfirm: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: 'rgba(255,107,107,0.2)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,107,0.45)',
+  },
+  activeDraftDiscardText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#ff9696',
+  },
+  backupNudge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: 'rgba(199,250,101,0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(199,250,101,0.22)',
+  },
+  backupNudgeIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: colors.limeSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backupNudgeTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  backupNudgeSub: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  trainingPlanBtns: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+  },
+  cycleBanner: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+    gap: 3,
+  },
+  cycleBannerDeload: {
+    backgroundColor: 'rgba(255,209,102,0.12)',
+    borderColor: 'rgba(255,209,102,0.38)',
+  },
+  cyclePhase: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 1,
+    color: colors.lime,
+  },
+  cycleGuidance: {
+    fontSize: 11.5,
+    color: '#d4dec8',
+    lineHeight: 16,
+  },
+  secondaryBtnFlex: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    minHeight: 44,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  freestyleInlineBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 44,
+    borderRadius: 13,
+    backgroundColor: 'rgba(199,250,101,0.09)',
+    borderWidth: 1,
+    borderColor: 'rgba(199,250,101,0.24)',
+  },
+  undoToast: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderRadius: 16,
+    backgroundColor: '#252922',
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+    shadowColor: '#000',
+    shadowOpacity: 0.45,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 12,
+  },
+  undoToastText: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '600',
+    flex: 1,
+  },
+  undoToastBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.lime,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  undoToastBtnText: {
+    color: colors.limeInk,
+    fontSize: 12,
+    fontWeight: '800',
   },
   floatingError: {
     position: 'absolute',

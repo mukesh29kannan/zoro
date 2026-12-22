@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { ageOnDate, isProfile, profileFacts, profileInitials } from '../src/lib/profile.ts';
+import { ageOnDate, cmToFeetInches, feetInchesToCm, formatHeight, isProfile, profileFacts, profileInitials } from '../src/lib/profile.ts';
 import { initialStore, isStore } from '../src/lib/training.ts';
 import { parseBackup, serializeBackup } from '../src/lib/backup.ts';
 import { homeExerciseNames, exerciseNames } from '../src/lib/exercise-names.ts';
@@ -25,6 +25,17 @@ test('ages use local calendar birthdays and profiles preserve Unicode names and 
   assert.equal(profileFacts(profile, new Date(2026, 10, 7)), '26 years · 174.5 cm · 72.4 kg');
   assert.deepEqual(parseBackup(serializeBackup({ ...initialStore, profile })).profile, profile);
   assert.equal(parseBackup(serializeBackup({ ...initialStore, profile })).preferences, undefined);
+
+  assert.deepEqual(cmToFeetInches(175.3), { feet: 5, inches: 9 });
+  assert.deepEqual(cmToFeetInches(182.9), { feet: 6, inches: 0 });
+  assert.equal(feetInchesToCm(5, 9), 175.3);
+  assert.equal(formatHeight(175.3, 'ft'), `5'9"`);
+  assert.equal(formatHeight(175.3, 'cm'), '175.3 cm');
+  const ftProfile = { name: 'Alex', heightCm: 175.3, heightUnit: 'ft' };
+  assert.ok(isProfile(ftProfile));
+  assert.equal(isProfile({ name: 'Alex', heightUnit: 'm' }), false);
+  assert.equal(profileFacts(ftProfile), `5'9"`);
+  assert.deepEqual(parseBackup(serializeBackup({ ...initialStore, profile: ftProfile })).profile, ftProfile);
 });
 test('profile context accompanies suggestions without making unsupported body-size prescriptions', () => {
   const answers = { experience: 'some', days: 4, goal: 'strength', equipment: 'gym' };

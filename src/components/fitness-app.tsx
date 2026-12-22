@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownToLine,
@@ -15,8 +15,10 @@ import {
   LayoutDashboard,
   Pencil,
   Plus,
+  RotateCcw,
   Settings,
   Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Target,
@@ -31,12 +33,15 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { downloadText, serializeBackup } from '@/lib/backup';
 import {
   computeTieredAchievements,
+  computeWeeklyConsistencyStreak,
   computeWeeklyRecap,
+  getCycleStatus,
+  needsBackupReminder,
   type AchievementTierName,
 } from '@/lib/coaching';
 import { mergeHealth, validDay, type HealthSnapshot } from '@/lib/health-import';
 import { profileInitials, type Profile } from '@/lib/profile';
-import { activeProgram, type Preferences } from '@/lib/programs';
+import { activeProgram, decodeSharedSplit, type Preferences, type Program } from '@/lib/programs';
 import { allPersonalRecords, detectSessionPRs, type SessionPRBadge } from '@/lib/records';
 import {
   dateKey,
@@ -100,7 +105,38 @@ export default function FitnessApp() {
   const [customExerciseOpen, setCustomExerciseOpen] = useState(false);
   const [freestyleOpen, setFreestyleOpen] = useState(false);
   const [recapOpen, setRecapOpen] = useState(false);
+  const [confirmDiscardDraft, setConfirmDiscardDraft] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [undoToast, setUndoToast] = useState<{ label: string; onUndo: () => void } | null>(null);
+  const [incomingSplit, setIncomingSplit] = useState<{ program: Program; customExercises: CustomExercise[] } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [viewExercise, setViewExercise] = useState<string | null>(null);
+
+  useEffect(() => {
+    const checkHash = () => {
+      if (typeof window === 'undefined' || !window.location.hash.includes('split=')) return;
+      const decoded = decodeSharedSplit(window.location.hash, `custom-${crypto.randomUUID()}`);
+      if (decoded) setIncomingSplit(decoded);
+    };
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, []);
+
+  const showUndo = useCallback((label: string, onUndo: () => void) => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast({ label, onUndo });
+    undoTimerRef.current = setTimeout(() => {
+      setUndoToast(null);
+      undoTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
   const [editingSession, setEditingSession] = useState<Session | null>(null);
   const [shareTarget, setShareTarget] = useState<{ session: Session; prs: SessionPRBadge[] } | null>(null);
   const [celebrationState, setCelebrationState] = useState<{ session: Session; prs: SessionPRBadge[] } | null>(null);
@@ -162,6 +198,7 @@ export default function FitnessApp() {
     focusable()[0]?.focus();
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape') {
+        if (document.querySelector('dialog[open]')) return;
         setLogging(false);
         setStepsOpen(false);
         setCelebrationState(null);
@@ -254,6 +291,21 @@ export default function FitnessApp() {
   );
   const unlockedAchievements = tieredAchievements.filter(a => a.tierIndex > 0).length;
 
+  const weeklyStreak = useMemo(
+    () => computeWeeklyConsistencyStreak(data.sessions, program.days.filter(Boolean).length, clock),
+    [data.sessions, program.days, clock]
+  );
+
+  const cycleStatus = useMemo(
+    () => getCycleStatus(data.preferences?.cycle, clock),
+    [data.preferences?.cycle, clock]
+  );
+
+  const showBackupNudge = useMemo(
+    () => needsBackupReminder(data.sessions.length, data.lastBackupAt, clock),
+    [data.sessions.length, data.lastBackupAt, clock]
+  );
+
   const weeklyRecap = useMemo(
     () =>
       computeWeeklyRecap(
@@ -267,11 +319,26 @@ export default function FitnessApp() {
     [data.sessions, data.steps, stepGoal, program.days, muscleLookup, clock]
   );
 
-  function startWorkout(view: 'single' | 'all' = 'single') {
+  function openRoutineCustomization(view: 'single' | 'all' = 'single') {
     setSessionView(view);
-    const picker = document.getElementById('workout-selection');
-    picker?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
-    picker?.focus({ preventScroll: true });
+    if (tab !== 'Training') {
+      setTab('Training');
+    } else {
+      const picker = document.getElementById('workout-selection');
+      picker?.scrollIntoView({ behavior: reduceMotion ? 'instant' : 'smooth', block: 'start' });
+      picker?.focus({ preventScroll: true });
+    }
+  }
+
+  function quickStartHero() {
+    if (blocked) return;
+    if (data.draft) {
+      setSessionView('single');
+      setLogging(true);
+      return;
+    }
+    setSessionView('single');
+    proceedWorkout(workoutExercises);
   }
 
   function proceedWorkout(exercises: string[]) {
@@ -285,6 +352,9 @@ export default function FitnessApp() {
       customExercises.map(c => c.name)
     );
     draft.startedAt = new Date().toISOString();
+    if (settings.skipWarmups && draft.warmups) {
+      draft.activeIndex = draft.warmups.length;
+    }
     update({ ...data, draft });
     setLogging(true);
   }
@@ -300,6 +370,9 @@ export default function FitnessApp() {
       customExercises.map(c => c.name)
     );
     draft.startedAt = new Date().toISOString();
+    if (settings.skipWarmups && draft.warmups) {
+      draft.activeIndex = draft.warmups.length;
+    }
     update({ ...data, draft });
     setLogging(true);
   }
@@ -311,8 +384,27 @@ export default function FitnessApp() {
 
   function deleteCustomExercise(name: string) {
     if (blocked) return;
+    const usedInCustomSplit = (data.preferences?.customPrograms ?? []).some(p =>
+      p.days.some(d => d?.exercises.includes(name))
+    );
+    if (usedInCustomSplit) {
+      setNotice(`“${name}” is used in one of your custom splits. Remove it from that split first.`);
+      setViewExercise(null);
+      return;
+    }
+    setNotice('');
     update({ ...data, customExercises: customExercises.filter(c => c.name !== name) });
     setViewExercise(null);
+  }
+
+  function discardDraft() {
+    if (blocked || !data.draft) return;
+    const removedDraft = data.draft;
+    update({ ...data, draft: null });
+    setConfirmDiscardDraft(false);
+    showUndo('Workout draft discarded', () => {
+      update({ ...data, draft: removedDraft });
+    });
   }
 
   function resumeWorkout() {
@@ -330,11 +422,40 @@ export default function FitnessApp() {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  function savePreferences(preferences: Preferences) {
+  function savePreferences(preferences: Preferences, extraCustomExercises?: CustomExercise[]) {
     if (blocked) return;
-    update({ ...data, preferences });
+    const mergedCustom = extraCustomExercises?.length
+      ? [
+          ...customExercises,
+          ...extraCustomExercises.filter(
+            inc => !customExercises.some(ex => ex.name.toLowerCase() === inc.name.toLowerCase())
+          ),
+        ]
+      : data.customExercises;
+    update({
+      ...data,
+      preferences,
+      ...(mergedCustom ? { customExercises: mergedCustom } : {}),
+    });
     setSelected(null);
     setPlanOpen(false);
+  }
+
+  function acceptIncomingSplit() {
+    if (!incomingSplit || blocked) return;
+    savePreferences(
+      {
+        programId: incomingSplit.program.id,
+        customPrograms: [...(data.preferences?.customPrograms ?? []), incomingSplit.program],
+        ...(data.preferences?.answers ? { answers: data.preferences.answers } : {}),
+        ...(data.preferences?.cycle ? { cycle: data.preferences.cycle } : {}),
+      },
+      incomingSplit.customExercises
+    );
+    setIncomingSplit(null);
+    if (typeof window !== 'undefined' && window.location.hash.includes('split=')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
   }
 
   function saveSettings(nextSettings: AppSettings) {
@@ -374,7 +495,11 @@ export default function FitnessApp() {
   }
 
   function exportData() {
-    downloadText(serializeBackup(data), `form-backup-${dateKey()}.json`);
+    const stamped = { ...data, lastBackupAt: dateKey() };
+    downloadText(serializeBackup(stamped), `form-backup-${dateKey()}.json`);
+    if (!blocked) {
+      update(stamped, { defer: true });
+    }
   }
 
   function finish() {
@@ -438,8 +563,18 @@ export default function FitnessApp() {
 
   function deleteSession(sessionId: string) {
     if (blocked) return;
-    update({ ...data, sessions: data.sessions.filter(s => s.id !== sessionId) });
+    const removed = data.sessions.find(s => s.id === sessionId);
+    const remaining = data.sessions.filter(s => s.id !== sessionId);
+    update({ ...data, sessions: remaining });
     setEditingSession(null);
+    if (removed) {
+      showUndo(`Deleted “${removed.name}”`, () => {
+        update({
+          ...data,
+          sessions: [...remaining, removed].sort((a, b) => a.date.localeCompare(b.date)),
+        });
+      });
+    }
   }
 
   function logBodyWeight(date: string, weightKg: number) {
@@ -483,7 +618,7 @@ export default function FitnessApp() {
         )}
         {profileOpen && (
           <Sheet title="Your profile" onClose={() => setProfileOpen(false)}>
-            <ProfileEditor profile={data.profile} onSave={saveProfile} />
+            <ProfileEditor profile={data.profile} defaultWeightUnit={unit} onSave={saveProfile} />
           </Sheet>
         )}
         {error && (
@@ -554,6 +689,7 @@ export default function FitnessApp() {
               className="icon-button"
               onClick={() => setBackupOpen(true)}
               aria-label="Backup and transfer data"
+              title="Backup & transfer"
             >
               <ArrowDownToLine size={18} />
             </button>
@@ -561,6 +697,7 @@ export default function FitnessApp() {
               className="icon-button"
               disabled={blocked}
               aria-label="Change training split"
+              title="Change training split"
               onClick={() => setPlanOpen(true)}
             >
               <SlidersHorizontal size={18} />
@@ -569,6 +706,7 @@ export default function FitnessApp() {
               className="icon-button"
               disabled={!canEdit}
               aria-label="Preferences and settings"
+              title="Preferences & settings"
               onClick={() => setSettingsOpen(true)}
             >
               <Settings size={18} />
@@ -577,6 +715,7 @@ export default function FitnessApp() {
               className="icon-button"
               disabled={!canEdit}
               aria-label="Your profile"
+              title="Your profile"
               onClick={() => setProfileOpen(true)}
             >
               <UserRound size={18} />
@@ -630,6 +769,46 @@ export default function FitnessApp() {
               </p>
             )}
 
+            {notice && (
+              <div className="notice-banner" role="status">
+                <span>{notice}</span>
+                <button type="button" className="icon-btn-tiny" aria-label="Dismiss notice" onClick={() => setNotice('')}>
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {data.draft && !blocked && (tab === 'Overview' || tab === 'Training') && (
+              <section className="active-draft-banner" aria-label="Unfinished workout in progress">
+                <div>
+                  <span className="eyebrow">WORKOUT IN PROGRESS</span>
+                  <strong>{data.draft.name}</strong>
+                  <small>
+                    {data.draft.exercises.flatMap(e => e.sets).filter(s => s.done).length}/
+                    {data.draft.exercises.reduce((n, e) => n + e.sets.length, 0)} sets completed
+                  </small>
+                </div>
+                <div className="active-draft-actions">
+                  <button type="button" className="primary" onClick={resumeWorkout}>
+                    Resume <ArrowRight size={15} />
+                  </button>
+                  {confirmDiscardDraft ? (
+                    <button type="button" className="danger-mini-btn" onClick={discardDraft}>
+                      Confirm discard
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setConfirmDiscardDraft(true)}
+                    >
+                      Discard
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
             {blocked && (
               <section className="panel recovery-panel">
                 <h3>Your records are protected.</h3>
@@ -671,56 +850,8 @@ export default function FitnessApp() {
               />
             )}
 
-            {(tab === 'Overview' || tab === 'Training') && (
+            {tab === 'Overview' && (
               <>
-                <section className="active-program panel">
-                  <div>
-                    <span className="eyebrow">YOUR TRAINING PLAN</span>
-                    <h3>{program.name}</h3>
-                    <p>
-                      {program.days.filter(Boolean).length} training days ·{' '}
-                      {7 - program.days.filter(Boolean).length} recovery days
-                    </p>
-                  </div>
-                  <button
-                    className="secondary"
-                    disabled={!canEdit}
-                    onClick={() => setPlanOpen(true)}
-                  >
-                    Change split <SlidersHorizontal size={17} />
-                  </button>
-                </section>
-
-                <section className="week-strip" aria-label="Weekly workout plan">
-                  {schedule.map((name, i) => {
-                    const date = new Date(weekStart);
-                    date.setDate(date.getDate() + i);
-                    const completed = data.sessions.some(s => s.date === dateKey(date));
-                    return (
-                      <button
-                        key={i}
-                        className={`day ${i === dayIndex ? 'today' : ''} ${workoutIndex === i && name !== 'Rest' ? 'chosen' : ''}`}
-                        onClick={() => {
-                          if (name !== 'Rest') setSelected(i);
-                        }}
-                        disabled={name === 'Rest'}
-                      >
-                        <span className="day-top">
-                          {['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'][i]}
-                          {i === dayIndex && <span className="today-label">TODAY</span>}
-                        </span>
-                        <div className="day-date">
-                          {date.getDate()}
-                          <span>
-                            {completed ? <Check size={17} /> : name === 'Rest' ? '—' : <Dumbbell size={17} />}
-                          </span>
-                        </div>
-                        <span className="day-name">{name === 'Rest' ? 'Recovery' : name}</span>
-                      </button>
-                    );
-                  })}
-                </section>
-
                 <div className="dashboard-grid">
                   <section className="workout-card">
                     <div className="hero-orbits" aria-hidden="true">
@@ -756,16 +887,19 @@ export default function FitnessApp() {
                           {workoutExercises.length} exercises
                         </span>
                         <span>
-                          <Target size={15} />3 warm-ups + {workoutExercises.length * 3} sets
+                          <Target size={15} />
+                          {settings.skipWarmups
+                            ? `${workoutExercises.length * 3} sets`
+                            : `3 warm-ups + ${workoutExercises.length * 3} sets`}
                         </span>
                       </div>
                       <div className="hero-cta-row">
                         <button
                           className="primary"
                           disabled={!canEdit}
-                          onClick={() => startWorkout('single')}
+                          onClick={quickStartHero}
                         >
-                          Review & start workout
+                          {data.draft ? `Resume ${data.draft.name}` : 'Start today’s workout'}
                           <ArrowRight size={19} />
                         </button>
                         <button
@@ -780,9 +914,9 @@ export default function FitnessApp() {
                       <button
                         className="hero-all-exercises"
                         disabled={!canEdit}
-                        onClick={() => startWorkout('all')}
+                        onClick={() => openRoutineCustomization('single')}
                       >
-                        View all exercises <ChevronRight size={15} />
+                        Customize or swap exercises <ChevronRight size={15} />
                       </button>
                     </div>
                     <div className="hero-footer">
@@ -841,6 +975,122 @@ export default function FitnessApp() {
                   </section>
                 </div>
 
+                <section className="stats-row">
+                  <Stat
+                    icon={<Dumbbell />}
+                    label="WORKOUTS THIS WEEK"
+                    value={`${weekSessions}`}
+                    suffix={`/ ${program.days.filter(Boolean).length}`}
+                    note={weekSessions ? 'Keep the momentum going' : 'A fresh week of possibilities'}
+                  />
+                  <Stat
+                    icon={<Flame />}
+                    label="WEEKLY STREAK"
+                    value={`${weeklyStreak}`}
+                    suffix={weeklyStreak === 1 ? 'week' : 'weeks'}
+                    note="Rest-day safe consistency"
+                  />
+                  <Stat
+                    icon={<TrendingUp />}
+                    label="TOTAL VOLUME"
+                    value={formatVolumeNumber(totalVolume, unit)}
+                    suffix={unit}
+                    note={`${unlockedAchievements}/${tieredAchievements.length} milestones`}
+                  />
+                </section>
+
+                {showBackupNudge && !blocked && (
+                  <button
+                    type="button"
+                    className="backup-nudge-card"
+                    onClick={exportData}
+                  >
+                    <span className="backup-nudge-icon">
+                      <ShieldCheck size={18} />
+                    </span>
+                    <div className="backup-nudge-body">
+                      <strong>Protect your training history</strong>
+                      <small>
+                        {data.lastBackupAt
+                          ? `Last backup ${data.lastBackupAt}. Click to export a fresh JSON copy.`
+                          : `${data.sessions.length} workouts stored in this browser. Export a 2-second backup.`}
+                      </small>
+                    </div>
+                    <ArrowDownToLine size={16} color="#c5f467" />
+                  </button>
+                )}
+              </>
+            )}
+
+            {tab === 'Training' && (
+              <>
+                <section className="active-program panel">
+                  <div>
+                    <span className="eyebrow">YOUR TRAINING PLAN</span>
+                    <h3>{program.name}</h3>
+                    <p>
+                      {program.days.filter(Boolean).length} training days ·{' '}
+                      {7 - program.days.filter(Boolean).length} recovery days
+                    </p>
+                    {cycleStatus && (
+                      <div className={`cycle-banner ${cycleStatus.isDeload ? 'deload' : ''}`}>
+                        <strong>
+                          WEEK {cycleStatus.currentWeek} OF {cycleStatus.totalWeeks} ·{' '}
+                          {cycleStatus.phase.toUpperCase()}
+                        </strong>
+                        <span>{cycleStatus.guidance}</span>
+                      </div>
+                    )}
+                  </div>
+                  <div className="training-plan-actions">
+                    <button
+                      type="button"
+                      className="freestyle-hero-btn"
+                      disabled={!canEdit}
+                      onClick={() => setFreestyleOpen(true)}
+                    >
+                      <Plus size={15} /> Freestyle
+                    </button>
+                    <button
+                      className="secondary"
+                      disabled={!canEdit}
+                      onClick={() => setPlanOpen(true)}
+                    >
+                      Change split <SlidersHorizontal size={17} />
+                    </button>
+                  </div>
+                </section>
+
+                <section className="week-strip" aria-label="Weekly workout plan">
+                  {schedule.map((name, i) => {
+                    const date = new Date(weekStart);
+                    date.setDate(date.getDate() + i);
+                    const completed = data.sessions.some(s => s.date === dateKey(date));
+                    return (
+                      <button
+                        key={i}
+                        className={`day ${i === dayIndex ? 'today' : ''} ${workoutIndex === i && name !== 'Rest' ? 'chosen' : ''}`}
+                        onClick={() => {
+                          if (name !== 'Rest') setSelected(i);
+                        }}
+                        disabled={name === 'Rest'}
+                      >
+                        <span className="day-top">
+                          {['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'][i]}
+                          {i === dayIndex && <span className="today-label">TODAY</span>}
+                        </span>
+                        <div className="day-date">
+                          {date.getDate()}
+                          <span>
+                            {completed ? <Check size={17} /> : name === 'Rest' ? '—' : <Dumbbell size={17} />}
+                          </span>
+                        </div>
+                        <span className="day-name">{name === 'Rest' ? 'Recovery' : name}</span>
+                      </button>
+                    );
+                  })}
+                </section>
+
                 <WorkoutSelection
                   key={`${program.id}:${workoutIndex}:${today}`}
                   name={workout}
@@ -855,30 +1105,6 @@ export default function FitnessApp() {
                   onView={setViewExercise}
                 />
 
-                <section className="stats-row">
-                  <Stat
-                    icon={<Dumbbell />}
-                    label="WORKOUTS THIS WEEK"
-                    value={`${weekSessions}`}
-                    suffix={`/ ${program.days.filter(Boolean).length}`}
-                    note={weekSessions ? 'Keep the momentum going' : 'A fresh week of possibilities'}
-                  />
-                  <Stat
-                    icon={<TrendingUp />}
-                    label="TOTAL VOLUME"
-                    value={formatVolumeNumber(totalVolume, unit)}
-                    suffix={unit}
-                    note="Every logged rep adds up"
-                  />
-                  <Stat
-                    icon={<Trophy />}
-                    label="ACHIEVEMENTS"
-                    value={String(unlockedAchievements).padStart(2, '0')}
-                    suffix={`/ ${tieredAchievements.length}`}
-                    note="Tiered milestones"
-                  />
-                </section>
-
                 <div className="premium-visual-grid">
                   <MuscleHeatmapCard sessions={data.sessions} muscleLookup={muscleLookup} />
                   <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
@@ -886,25 +1112,24 @@ export default function FitnessApp() {
               </>
             )}
 
-            {(tab === 'Overview' || tab === 'Activity') && (
-              <AppleHealth health={data.health} ready={canEdit} onImport={importHealth} />
-            )}
-
             {tab === 'Activity' && (
-              <div className="premium-visual-grid" style={{ marginTop: 22 }}>
-                <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
-                <BodyWeightCard
-                  entries={data.bodyWeightLog ?? []}
-                  profileWeightKg={data.profile?.weightKg}
-                  unit={unit}
-                  canEdit={canEdit}
-                  onLog={logBodyWeight}
-                  onDelete={deleteBodyWeight}
-                />
-              </div>
+              <>
+                <AppleHealth health={data.health} ready={canEdit} onImport={importHealth} />
+                <div className="premium-visual-grid" style={{ marginTop: 22 }}>
+                  <ConsistencyHeatmap sessions={data.sessions} stepsByDate={data.steps} stepGoal={stepGoal} />
+                  <BodyWeightCard
+                    entries={data.bodyWeightLog ?? []}
+                    profileWeightKg={data.profile?.weightKg}
+                    unit={unit}
+                    canEdit={canEdit}
+                    onLog={logBodyWeight}
+                    onDelete={deleteBodyWeight}
+                  />
+                </div>
+              </>
             )}
 
-            {(tab === 'Overview' || tab === 'Activity' || tab === 'Training') && (
+            {(tab === 'Activity' || tab === 'Training') && (
               <div className="bottom-grid" style={{ marginTop: 22 }}>
                 <section className="panel">
                   <div className="section-heading">
@@ -1066,7 +1291,7 @@ export default function FitnessApp() {
                       <button
                         className="text-button"
                         disabled={!canEdit}
-                        onClick={() => startWorkout('single')}
+                        onClick={quickStartHero}
                       >
                         Start your first workout <ArrowRight size={16} />
                       </button>
@@ -1228,6 +1453,22 @@ export default function FitnessApp() {
           </motion.div>
         </main>
 
+        {undoToast && (
+          <div className="undo-toast" role="status" aria-live="polite">
+            <span>{undoToast.label}</span>
+            <button
+              type="button"
+              className="undo-toast-btn"
+              onClick={() => {
+                undoToast.onUndo();
+                setUndoToast(null);
+              }}
+            >
+              <RotateCcw size={13} /> Undo
+            </button>
+          </div>
+        )}
+
         <nav className="mobile-nav" aria-label="Main navigation">
           {tabs.map(t => (
             <button
@@ -1263,7 +1504,7 @@ export default function FitnessApp() {
 
         {profileOpen && (
           <Sheet title="Your profile" onClose={() => setProfileOpen(false)}>
-            <ProfileEditor profile={data.profile} onSave={saveProfile} />
+            <ProfileEditor profile={data.profile} defaultWeightUnit={unit} onSave={saveProfile} />
           </Sheet>
         )}
 
@@ -1349,12 +1590,13 @@ export default function FitnessApp() {
         </AnimatePresence>
 
         {stepsOpen && (
-          <div className="modal-backdrop">
+          <div className="modal-backdrop" onClick={() => setStepsOpen(false)}>
             <form
               className="modal small-modal"
               role="dialog"
               aria-modal="true"
               aria-labelledby="steps-title"
+              onClick={e => e.stopPropagation()}
               onSubmit={e => {
                 e.preventDefault();
                 const n = Number(stepInput);
@@ -1421,12 +1663,13 @@ export default function FitnessApp() {
         )}
 
         {celebrationState && (
-          <div className="modal-backdrop">
+          <div className="modal-backdrop" onClick={() => setCelebrationState(null)}>
             <motion.section
               role="dialog"
               aria-modal="true"
               aria-labelledby="celebration-title"
               className="modal small-modal celebration"
+              onClick={e => e.stopPropagation()}
               initial={{ scale: reduceMotion ? 1 : 0.82, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ type: 'spring', stiffness: 320, damping: 24 }}
@@ -1495,6 +1738,43 @@ export default function FitnessApp() {
             unit={unit}
             onClose={() => setRecapOpen(false)}
           />
+        )}
+
+        {incomingSplit && (
+          <Sheet
+            title="Import shared training split"
+            onClose={() => {
+              setIncomingSplit(null);
+              if (typeof window !== 'undefined' && window.location.hash.includes('split=')) {
+                window.history.replaceState(null, '', window.location.pathname + window.location.search);
+              }
+            }}
+          >
+            <div className="premium-stack">
+              <div className="eyebrow">SHARED VIA LINK · ZERO ACCOUNT</div>
+              <h2 className="premium-h2">{incomingSplit.program.name}</h2>
+              <p className="feature-muted">{incomingSplit.program.description}</p>
+              <div className="shared-days-list">
+                {incomingSplit.program.days.map((d, i) =>
+                  d ? (
+                    <div key={i} className="bw-row">
+                      <span>{['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]} · {d.name}</span>
+                      <strong>{d.exercises.length} exercises</strong>
+                    </div>
+                  ) : null
+                )}
+              </div>
+              {incomingSplit.customExercises.length > 0 && (
+                <p className="feature-muted">
+                  Includes {incomingSplit.customExercises.length} custom exercise
+                  {incomingSplit.customExercises.length === 1 ? '' : 's'}.
+                </p>
+              )}
+              <button type="button" className="primary full-width" onClick={acceptIncomingSplit}>
+                Import &amp; use this split <Check size={17} />
+              </button>
+            </div>
+          </Sheet>
         )}
       </div>
     </MotionConfig>

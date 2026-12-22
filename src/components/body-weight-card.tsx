@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, Scale, Trash2 } from 'lucide-react';
+import { Plus, Scale, Trash2, X } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useReducedMotion } from 'motion/react';
 import { dateKey, type BodyWeightEntry } from '@/lib/training';
@@ -26,6 +26,7 @@ export default function BodyWeightCard({
 }: Props) {
   const reduceMotion = useReducedMotion();
   const [adding, setAdding] = useState(false);
+  const [confirmDeleteDate, setConfirmDeleteDate] = useState<string | null>(null);
   const [date, setDate] = useState(dateKey());
   const latestKg = entries[entries.length - 1]?.weightKg ?? profileWeightKg;
   const [input, setInput] = useState(latestKg ? String(kgToDisplay(latestKg, unit)) : '');
@@ -123,9 +124,9 @@ export default function BodyWeightCard({
                 type="monotone"
                 dataKey="weight"
                 name={`Weight (${unit})`}
-                stroke="#c5f467"
+                stroke="#6ee7f5"
                 strokeWidth={2}
-                dot={{ r: 3.5, fill: '#c5f467' }}
+                dot={{ r: 3.5, fill: '#6ee7f5' }}
                 isAnimationActive={!reduceMotion}
               />
             </LineChart>
@@ -151,16 +152,38 @@ export default function BodyWeightCard({
               <div key={entry.date} className="bw-row">
                 <span>{entry.date}</span>
                 <strong>{formatWeight(entry.weightKg, unit)}</strong>
-                {canEdit && (
-                  <button
-                    type="button"
-                    className="icon-btn-tiny"
-                    aria-label={`Delete body weight for ${entry.date}`}
-                    onClick={() => onDelete(entry.date)}
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
+                {canEdit &&
+                  (confirmDeleteDate === entry.date ? (
+                    <span className="bw-confirm-del">
+                      <button
+                        type="button"
+                        className="danger-mini-btn"
+                        onClick={() => {
+                          onDelete(entry.date);
+                          setConfirmDeleteDate(null);
+                        }}
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn-tiny"
+                        aria-label="Cancel delete"
+                        onClick={() => setConfirmDeleteDate(null)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="icon-btn-tiny"
+                      aria-label={`Delete body weight for ${entry.date}`}
+                      onClick={() => setConfirmDeleteDate(entry.date)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  ))}
               </div>
             ))}
         </div>

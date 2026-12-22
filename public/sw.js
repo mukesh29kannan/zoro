@@ -1,5 +1,8 @@
 /* Only the public application shell and static assets are cached. Records stay in localStorage. */
-const CACHE = 'form-shell-v3';
+const CACHE = 'form-shell-v4';
+self.addEventListener('message', event => {
+  if (event.data === 'SKIP_WAITING') self.skipWaiting();
+});
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);

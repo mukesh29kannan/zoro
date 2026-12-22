@@ -41,6 +41,7 @@ export default function SettingsModal({ visible, settings, program, userName, on
   const [restSec, setRestSec] = useState(settings.defaultRestSeconds);
   const [autoRest, setAutoRest] = useState(settings.autoStartRestTimer);
   const [restSound, setRestSound] = useState(settings.restTimerSound ?? true);
+  const [skipWarmups, setSkipWarmups] = useState(settings.skipWarmups ?? false);
   const [bioLock, setBioLock] = useState(settings.biometricLock ?? false);
   const [barKg, setBarKg] = useState(settings.barbellWeightKg);
   const [remEnabled, setRemEnabled] = useState(settings.reminders?.enabled ?? false);
@@ -56,6 +57,7 @@ export default function SettingsModal({ visible, settings, program, userName, on
       setRestSec(settings.defaultRestSeconds);
       setAutoRest(settings.autoStartRestTimer);
       setRestSound(settings.restTimerSound ?? true);
+      setSkipWarmups(settings.skipWarmups ?? false);
       setBioLock(settings.biometricLock ?? false);
       setBarKg(settings.barbellWeightKg);
       setRemEnabled(settings.reminders?.enabled ?? false);
@@ -78,6 +80,7 @@ export default function SettingsModal({ visible, settings, program, userName, on
       defaultRestSeconds: restSec,
       autoStartRestTimer: autoRest,
       restTimerSound: restSound,
+      skipWarmups,
       biometricLock: bioLock,
       barbellWeightKg: barKg,
       reminders: {
@@ -192,6 +195,15 @@ export default function SettingsModal({ visible, settings, program, userName, on
               onValueChange={setRestSound}
               trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
               thumbColor={restSound ? colors.lime : '#a0a0a6'}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={styles.switchLabel}>Skip warm-up steps (start at Exercise 1)</Text>
+            <Switch
+              value={skipWarmups}
+              onValueChange={setSkipWarmups}
+              trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
+              thumbColor={skipWarmups ? colors.lime : '#a0a0a6'}
             />
           </View>
         </View>

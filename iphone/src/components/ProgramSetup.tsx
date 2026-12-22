@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowDown,
@@ -10,13 +10,17 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   Dumbbell,
   Plus,
+  Share2,
   Sparkles,
   Trash2,
 } from 'lucide-react-native';
 import {
   activeProgram,
+  decodeSharedSplit,
+  encodeSharedSplit,
   isProgram,
   programs,
   recommendProgram,
@@ -24,9 +28,10 @@ import {
   type Preferences,
   type Program,
   type ProgramDay,
+  type ProgressionCycle,
 } from '../lib/programs';
 import { deepClone, generateId } from '../lib/id';
-import type { Store } from '../lib/training';
+import { dateKey, type CustomExercise, type Store } from '../lib/training';
 import { triggerHaptic } from '../lib/native-files';
 import { ExerciseDetails, ExerciseGallery } from './ExerciseLibrary';
 import DataTransfer from './DataTransfer';
@@ -76,7 +81,7 @@ const questions = [
 
 type Props = {
   data: Store;
-  onSave: (preferences: Preferences) => void;
+  onSave: (preferences: Preferences, extraCustomExercises?: CustomExercise[]) => void;
   onRestore: (data: Store) => Promise<boolean>;
   onClose?: () => void;
   onEditProfile?: () => void;
@@ -95,27 +100,80 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
   const [expandedDay, setExpandedDay] = useState<number | null>(0);
   const [viewExercise, setViewExercise] = useState<string | null>(null);
   const [editing, setEditing] = useState<Program | undefined>();
+  const [cycleWeeks, setCycleWeeks] = useState<4 | 8 | 12 | null>(data.preferences?.cycle?.weeks ?? null);
+  const [cycleDeload, setCycleDeload] = useState<boolean>(data.preferences?.cycle?.deloadWeek ?? true);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importCode, setImportCode] = useState('');
+  const [importError, setImportError] = useState('');
 
   const available = [...programs, ...(data.preferences?.customPrograms ?? [])];
   const program = available.find(p => p.id === chosen) ?? programs[1];
   const recommendation = recommendProgram(answers, data.profile);
 
+  function buildCycle(): ProgressionCycle | undefined {
+    if (!cycleWeeks) return undefined;
+    const existing = data.preferences?.cycle;
+    return {
+      startDate: existing && existing.weeks === cycleWeeks ? existing.startDate : dateKey(),
+      weeks: cycleWeeks,
+      deloadWeek: cycleDeload,
+    };
+  }
+
   function select(p: Program) {
     triggerHaptic('success');
+    const cycle = buildCycle();
     onSave({
       programId: p.id,
       customPrograms: data.preferences?.customPrograms ?? [],
       ...(recommended || data.preferences?.answers ? { answers } : {}),
+      ...(cycle ? { cycle } : {}),
     });
   }
 
   function saveCustom(p: Program) {
     triggerHaptic('success');
+    const cycle = buildCycle();
     onSave({
       programId: p.id,
       customPrograms: [...(data.preferences?.customPrograms ?? []).filter(c => c.id !== p.id), p],
       ...(recommended || data.preferences?.answers ? { answers } : {}),
+      ...(cycle ? { cycle } : {}),
     });
+  }
+
+  async function shareProgramCode(p: Program) {
+    try {
+      const token = encodeSharedSplit(p, data.customExercises ?? []);
+      await Share.share({
+        message: `Try my FORM training split “${p.name}”!\n\nFORM-SPLIT:${token}`,
+        title: `FORM Split · ${p.name}`,
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  }
+
+  function handleImportSplit() {
+    const decoded = decodeSharedSplit(importCode, `custom-${generateId()}`);
+    if (!decoded) {
+      setImportError('Invalid split code or link. Paste a FORM-SPLIT code or #split link.');
+      return;
+    }
+    triggerHaptic('success');
+    setImportError('');
+    setImportCode('');
+    setImportOpen(false);
+    const cycle = buildCycle();
+    onSave(
+      {
+        programId: decoded.program.id,
+        customPrograms: [...(data.preferences?.customPrograms ?? []), decoded.program],
+        ...(recommended || data.preferences?.answers ? { answers } : {}),
+        ...(cycle ? { cycle } : {}),
+      },
+      decoded.customExercises
+    );
   }
 
   const content = (
@@ -249,6 +307,7 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
       ) : mode === 'custom' ? (
         <CustomBuilder
           initial={editing}
+          customExercises={data.customExercises ?? []}
           onBack={() => setMode('browse')}
           onSave={saveCustom}
           onView={setViewExercise}
@@ -284,6 +343,16 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
               <Plus size={15} color={colors.lime} />
               <Text style={styles.chipText}>Build my own</Text>
             </Pressable>
+            <Pressable
+              style={styles.chipBtn}
+              onPress={() => {
+                setImportError('');
+                setImportOpen(v => !v);
+              }}
+            >
+              <Download size={15} color={colors.lime} />
+              <Text style={styles.chipText}>Import split</Text>
+            </Pressable>
             {onEditProfile ? (
               <Pressable style={styles.textBtnInline} onPress={onEditProfile}>
                 <Text style={styles.textBtnLabel}>Edit profile</Text>
@@ -295,6 +364,28 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
               </Pressable>
             ) : null}
           </View>
+
+          {importOpen ? (
+            <View style={styles.importBox}>
+              <Text style={styles.eyebrow}>IMPORT SHARED SPLIT</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Paste FORM-SPLIT:... code or share link"
+                placeholderTextColor="#6e6e75"
+                value={importCode}
+                onChangeText={t => {
+                  setImportCode(t);
+                  setImportError('');
+                }}
+                multiline
+              />
+              {importError ? <Text style={styles.errorText}>{importError}</Text> : null}
+              <Pressable style={styles.primaryBtnCenter} onPress={handleImportSplit}>
+                <Download size={16} color={colors.limeInk} />
+                <Text style={styles.primaryBtnText}>Import & activate split</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
           {recommended ? (
             <View style={styles.recBox}>
@@ -385,22 +476,56 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
               })}
             </View>
 
-            <Pressable
-              style={styles.textBtn}
-              onPress={() => {
-                setEditing(
-                  program.custom
-                    ? program
-                    : { ...program, id: `custom-${generateId()}`, name: `${program.name} · Custom`, custom: true }
-                );
-                setMode('custom');
-              }}
-            >
-              <Text style={styles.textBtnLabel}>
-                {program.custom ? 'Edit this split' : 'Customize this split'}
-              </Text>
-              <ArrowRight size={15} color={colors.lime} />
-            </Pressable>
+            <View style={styles.cycleBox}>
+              <Text style={styles.eyebrow}>PROGRESSION & DELOAD BLOCK (OPTIONAL)</Text>
+              <View style={styles.cycleChipsRow}>
+                {([null, 4, 8, 12] as const).map(w => (
+                  <Pressable
+                    key={String(w)}
+                    style={[styles.cycleChip, cycleWeeks === w && styles.cycleChipActive]}
+                    onPress={() => setCycleWeeks(w)}
+                  >
+                    <Text style={[styles.cycleChipText, cycleWeeks === w && { color: colors.lime }]}>
+                      {w === null ? 'Off' : `${w} wks`}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {cycleWeeks ? (
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchLabel}>Include recovery deload on Week {cycleWeeks}</Text>
+                  <Switch
+                    value={cycleDeload}
+                    onValueChange={setCycleDeload}
+                    trackColor={{ false: '#3a3a3d', true: 'rgba(199,250,101,0.4)' }}
+                    thumbColor={cycleDeload ? colors.lime : '#a0a0a6'}
+                  />
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.previewActionRow}>
+              <Pressable
+                style={styles.textBtn}
+                onPress={() => {
+                  setEditing(
+                    program.custom
+                      ? program
+                      : { ...program, id: `custom-${generateId()}`, name: `${program.name} · Custom`, custom: true }
+                  );
+                  setMode('custom');
+                }}
+              >
+                <Text style={styles.textBtnLabel}>
+                  {program.custom ? 'Edit this split' : 'Customize this split'}
+                </Text>
+                <ArrowRight size={15} color={colors.lime} />
+              </Pressable>
+              <Pressable style={styles.shareSplitBtn} onPress={() => void shareProgramCode(program)}>
+                <Share2 size={14} color={colors.lime} />
+                <Text style={styles.textBtnLabel}>Share code</Text>
+              </Pressable>
+            </View>
 
             <Pressable style={styles.primaryBtnCenter} onPress={() => select(program)}>
               <Text style={styles.primaryBtnText}>{firstTime ? 'Use this split & start' : 'Use this split'}</Text>
@@ -422,7 +547,12 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
         </View>
       )}
 
-      <ExerciseDetails name={viewExercise} sessions={data.sessions} onClose={() => setViewExercise(null)} />
+      <ExerciseDetails
+        name={viewExercise}
+        sessions={data.sessions}
+        customExercises={data.customExercises ?? []}
+        onClose={() => setViewExercise(null)}
+      />
     </View>
   );
 
@@ -446,11 +576,13 @@ export default function ProgramSetup({ data, onSave, onRestore, onClose, onEditP
 
 function CustomBuilder({
   initial,
+  customExercises = [],
   onBack,
   onSave,
   onView,
 }: {
   initial?: Program;
+  customExercises?: CustomExercise[];
   onBack: () => void;
   onSave: (p: Program) => void;
   onView: (name: string) => void;
@@ -504,7 +636,7 @@ function CustomBuilder({
       custom: true,
       days: days.map(d => (d ? { ...d, name: d.name.trim() } : null)),
     };
-    if (!isProgram(p)) {
+    if (!isProgram(p, customExercises.map(c => c.name))) {
       setError(
         'Give your split a name, choose at least one training day, and add a name and 1–12 exercises to every training day.'
       );
@@ -611,7 +743,12 @@ function CustomBuilder({
             ) : null}
 
             <Text style={styles.galleryHeading}>Add exercises · {current.exercises.length}/12</Text>
-            <ExerciseGallery onView={onView} selected={current.exercises} onToggle={toggle} />
+            <ExerciseGallery
+              customExercises={customExercises}
+              onView={onView}
+              selected={current.exercises}
+              onToggle={toggle}
+            />
           </View>
         ) : (
           <Text style={styles.muted}>A day to recover. Turn on “Training day” to add a session here.</Text>
@@ -760,6 +897,63 @@ const styles = StyleSheet.create({
     paddingTop: 22,
     borderTopWidth: 1,
     borderTopColor: colors.borderStrong,
+  },
+  importBox: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
+    gap: 10,
+  },
+  cycleBox: {
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    gap: 10,
+    marginTop: 6,
+  },
+  cycleChipsRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  cycleChip: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cycleChipActive: {
+    backgroundColor: colors.limeSoft,
+    borderColor: colors.limeBorder,
+  },
+  cycleChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.muted,
+  },
+  previewActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  shareSplitBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: colors.limeSoft,
+    borderWidth: 1,
+    borderColor: colors.limeBorder,
   },
   quizProgress: {
     flexDirection: 'row',

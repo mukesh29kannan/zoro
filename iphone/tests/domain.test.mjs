@@ -14,6 +14,8 @@ import {
 } from '../src/lib/training';
 import {
   activeProgram,
+  decodeSharedSplit,
+  encodeSharedSplit,
   exerciseInsights,
   exerciseNames,
   isPreferences,
@@ -57,7 +59,11 @@ import {
 import {
   computeMuscleHeatmap,
   computeTieredAchievements,
+  computeWeeklyConsistencyStreak,
   computeWeeklyRecap,
+  getCycleStatus,
+  isTimedExerciseName,
+  needsBackupReminder,
   normalizeMuscleRegion,
   suggestProgressiveOverload,
 } from '../src/lib/coaching';
@@ -457,26 +463,122 @@ test('progressive overload, muscle heatmap, tiered achievements, weekly recap, c
   const extendedSettings = resolveSettings({
     ...defaultSettings,
     restTimerSound: false,
+    skipWarmups: true,
     biometricLock: true,
   });
   assert.equal(extendedSettings.restTimerSound, false);
+  assert.equal(extendedSettings.skipWarmups, true);
   assert.equal(extendedSettings.biometricLock, true);
+
+  // Weekly consistency streak & backup reminder
+  const wkSessions = [
+    { id: 'w1', date: '2026-10-26', name: 'A', exercises: [{ name: 'Push-up', sets: [{ weight: 0, reps: 10, done: true }] }] },
+    { id: 'w2', date: '2026-10-28', name: 'B', exercises: [{ name: 'Push-up', sets: [{ weight: 0, reps: 10, done: true }] }] },
+    { id: 'w3', date: '2026-11-02', name: 'A', exercises: [{ name: 'Push-up', sets: [{ weight: 0, reps: 10, done: true }] }] },
+    { id: 'w4', date: '2026-11-04', name: 'B', exercises: [{ name: 'Push-up', sets: [{ weight: 0, reps: 10, done: true }] }] },
+  ];
+  assert.equal(computeWeeklyConsistencyStreak(wkSessions, 2, new Date(2026, 10, 12)), 2);
+  assert.equal(needsBackupReminder(2, undefined, now), false);
+  assert.equal(needsBackupReminder(3, undefined, now), true);
+  assert.equal(needsBackupReminder(5, '2026-11-10', now), false);
+  assert.equal(needsBackupReminder(5, '2026-10-20', now), true);
+
+  const customSplitWithCustomEx = {
+    id: 'custom-with-landmine',
+    name: 'Custom Landmine Split',
+    description: 'Uses a custom exercise',
+    custom: true,
+    days: [{ name: 'Push', exercises: ['Bench press', 'Landmine Press'] }, null, null, null, null, null, null],
+  };
+  assert.equal(isProgram(customSplitWithCustomEx), false);
+  assert.equal(isProgram(customSplitWithCustomEx, ['Landmine Press']), true);
 
   const storeWithCustom = {
     ...initialStore,
     sessions: [sPrev, sCur],
     draft: freestyleDraft,
     customExercises,
+    lastBackupAt: '2026-11-10',
+    preferences: { programId: customSplitWithCustomEx.id, customPrograms: [customSplitWithCustomEx] },
     settings: extendedSettings,
   };
   assert.ok(isStore(storeWithCustom));
   const restored = parseBackup(serializeBackup(storeWithCustom));
   assert.deepEqual(restored.customExercises, customExercises);
+  assert.equal(restored.lastBackupAt, '2026-11-10');
+  assert.equal(restored.preferences?.programId, customSplitWithCustomEx.id);
   assert.equal(restored.settings?.biometricLock, true);
   assert.equal(restored.settings?.restTimerSound, false);
+  assert.equal(restored.settings?.skipWarmups, true);
 
   // Verify bundled gym chime WAV asset
   const chime = fs.readFileSync(new URL('../assets/chime.wav', import.meta.url));
   assert.equal(chime.subarray(0, 4).toString('ascii'), 'RIFF');
   assert.equal(chime.subarray(8, 12).toString('ascii'), 'WAVE');
+});
+
+test('supersets, timed holds, shareable split links, and 4/8/12-week deload cycles work', () => {
+  // Timed exercise detection & superset/timed validation in isStore
+  assert.equal(isTimedExerciseName('Plank hold'), true);
+  assert.equal(isTimedExerciseName('Bench press'), false);
+
+  const timedSession = {
+    id: 'ss-1',
+    date: '2026-11-12',
+    name: 'Core & Push',
+    exercises: [
+      {
+        name: 'Push-up',
+        supersetGroup: 'A',
+        kind: 'reps',
+        sets: [{ weight: 0, reps: 15, done: true }],
+      },
+      {
+        name: 'Superman',
+        supersetGroup: 'A',
+        kind: 'timed',
+        sets: [{ weight: 0, reps: 45, durationSec: 45, done: true }],
+      },
+    ],
+  };
+  assert.equal(isStore({ ...initialStore, sessions: [timedSession] }), true);
+
+  // Shareable split link & FORM-SPLIT code round-trip with custom exercises
+  const customEx = [
+    { name: 'Ring Dip', muscles: ['chest', 'triceps'], equipment: 'bodyweight', environments: ['home', 'gym'] },
+  ];
+  const split = {
+    id: 'custom-rings',
+    name: 'Ring Strength',
+    description: 'Home rings split',
+    custom: true,
+    days: [{ name: 'Upper', exercises: ['Push-up', 'Ring Dip'] }, null, null, null, null, null, null],
+  };
+  const token = encodeSharedSplit(split, customEx);
+  const fromUrl = decodeSharedSplit(`https://form.app/#split=${token}`, 'custom-imported-1');
+  assert.ok(fromUrl);
+  assert.equal(fromUrl.program.name, 'Ring Strength');
+  assert.deepEqual(fromUrl.program.days[0]?.exercises, ['Push-up', 'Ring Dip']);
+  assert.equal(fromUrl.customExercises.length, 1);
+  assert.equal(fromUrl.customExercises[0].name, 'Ring Dip');
+
+  const fromCode = decodeSharedSplit(`FORM-SPLIT:${token}`, 'custom-imported-2');
+  assert.ok(fromCode);
+  assert.equal(decodeSharedSplit('invalid-token!!!'), null);
+
+  // Progression & Deload cycles
+  const cycle = { startDate: '2026-11-02', weeks: 4, deloadWeek: true };
+  assert.equal(getCycleStatus(cycle, new Date(2026, 10, 3))?.phase, 'Build');
+  assert.equal(getCycleStatus(cycle, new Date(2026, 10, 17))?.phase, 'Peak');
+  assert.equal(getCycleStatus(cycle, new Date(2026, 10, 24))?.phase, 'Deload');
+  assert.equal(getCycleStatus(cycle, new Date(2026, 10, 24))?.isDeload, true);
+  assert.equal(getCycleStatus(cycle, new Date(2026, 11, 5))?.phase, 'Complete');
+
+  const storeWithCycle = {
+    ...initialStore,
+    customExercises: customEx,
+    preferences: { programId: split.id, customPrograms: [split], cycle },
+  };
+  assert.equal(isStore(storeWithCycle), true);
+  assert.deepEqual(parseBackup(serializeBackup(storeWithCycle)).preferences?.cycle, cycle);
 });

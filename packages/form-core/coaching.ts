@@ -1,4 +1,5 @@
 import { detectSessionPRs } from './records.ts';
+import type { ProgressionCycle } from './programs.ts';
 import { dateKey, volume, type Session } from './training.ts';
 
 export type MuscleRegion =
@@ -339,4 +340,131 @@ export function computeWeeklyRecap(
     prsCount,
     consistencyPct,
   };
+}
+
+/**
+ * Counts consecutive Monday-aligned weeks where the user completed at least
+ * `plannedDaysPerWeek` sessions (protects scheduled rest days from breaking streaks).
+ */
+export function computeWeeklyConsistencyStreak(
+  sessions: Session[],
+  plannedDaysPerWeek: number,
+  now = new Date()
+): number {
+  const target = Math.max(1, plannedDaysPerWeek);
+  const countsByMonday: Record<string, number> = {};
+  for (const s of sessions) {
+    const [y, m, d] = s.date.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const mon = new Date(y, m - 1, d - ((dt.getDay() + 6) % 7));
+    const wk = dateKey(mon);
+    countsByMonday[wk] = (countsByMonday[wk] ?? 0) + 1;
+  }
+
+  const todayDayIdx = (now.getDay() + 6) % 7;
+  const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate() - todayDayIdx);
+  let streak = 0;
+
+  // If the current week has already hit target, count it; otherwise start checking from last week.
+  const curKey = dateKey(cursor);
+  if ((countsByMonday[curKey] ?? 0) >= target) {
+    streak = 1;
+  }
+  cursor.setDate(cursor.getDate() - 7);
+
+  for (let i = 0; i < 260; i++) {
+    const wk = dateKey(cursor);
+    if ((countsByMonday[wk] ?? 0) >= target) {
+      streak++;
+      cursor.setDate(cursor.getDate() - 7);
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
+/**
+ * Suggests a gentle backup reminder when the user has logged >= 3 sessions and
+ * either never exported a backup or last exported >= 14 days ago.
+ */
+export function needsBackupReminder(
+  sessionsCount: number,
+  lastBackupAt: string | undefined,
+  now = new Date()
+): boolean {
+  if (sessionsCount < 3) return false;
+  if (!lastBackupAt) return true;
+  const [y, m, d] = lastBackupAt.split('-').map(Number);
+  const lastMs = new Date(y, m - 1, d).getTime();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (!Number.isFinite(lastMs)) return true;
+  const diffDays = Math.floor((todayMs - lastMs) / 86400000);
+  return diffDays >= 14;
+}
+
+export type CycleStatus = {
+  currentWeek: number;
+  totalWeeks: 4 | 8 | 12;
+  phase: 'Build' | 'Peak' | 'Deload' | 'Complete';
+  isDeload: boolean;
+  guidance: string;
+};
+
+/**
+ * Evaluates where the user is in a 4-, 8-, or 12-week progression & deload block.
+ */
+export function getCycleStatus(cycle: ProgressionCycle | undefined, now = new Date()): CycleStatus | null {
+  if (!cycle) return null;
+  const [y, m, d] = cycle.startDate.split('-').map(Number);
+  const startMs = new Date(y, m - 1, d).getTime();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (!Number.isFinite(startMs)) return null;
+  const elapsedDays = Math.max(0, Math.floor((todayMs - startMs) / 86400000));
+  const rawWeek = Math.floor(elapsedDays / 7) + 1;
+
+  if (rawWeek > cycle.weeks) {
+    return {
+      currentWeek: cycle.weeks,
+      totalWeeks: cycle.weeks,
+      phase: 'Complete',
+      isDeload: false,
+      guidance: 'Block complete! Start a fresh progression cycle or keep cruising.',
+    };
+  }
+
+  if (cycle.deloadWeek && rawWeek === cycle.weeks) {
+    return {
+      currentWeek: rawWeek,
+      totalWeeks: cycle.weeks,
+      phase: 'Deload',
+      isDeload: true,
+      guidance: 'Deload week: use ~65% normal weight or 2 crisp sets per move to recover stronger.',
+    };
+  }
+
+  const peakWeek = cycle.deloadWeek ? cycle.weeks - 1 : cycle.weeks;
+  if (rawWeek === peakWeek) {
+    return {
+      currentWeek: rawWeek,
+      totalWeeks: cycle.weeks,
+      phase: 'Peak',
+      isDeload: false,
+      guidance: 'Peak week: push for clean PRs or top-end reps before recovery.',
+    };
+  }
+
+  return {
+    currentWeek: rawWeek,
+    totalWeeks: cycle.weeks,
+    phase: 'Build',
+    isDeload: false,
+    guidance: 'Build phase: focus on steady form and small weekly weight or rep bumps.',
+  };
+}
+
+export function isTimedExerciseName(name: string): boolean {
+  return /\b(plank|hold|hang|wall sit|carry|superman|mountain climber|air bike|bicycle|isometric|stretch)\b/i.test(
+    name
+  );
 }

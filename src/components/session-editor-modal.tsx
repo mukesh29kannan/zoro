@@ -1,8 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Plus, Trash2 } from 'lucide-react';
-import { dateKey, type Session, type SetTag } from '@/lib/training';
+import { dateKey, type Session, type SetLog, type SetTag } from '@/lib/training';
 import { displayToKg, kgToDisplay, type WeightUnit } from '@/lib/units';
 import Sheet from './sheet';
 
@@ -126,51 +126,18 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
               }
             />
             {ex.sets.map((s, setIdx) => (
-              <div key={setIdx} className="editor-set-row">
-                <button
-                  type="button"
-                  className={`set-tag-btn ${s.tag ?? ''}`}
-                  title="Click to cycle Normal / Drop / Failure tag"
-                  onClick={() => cycleTag(exIdx, setIdx)}
-                >
-                  {s.tag === 'drop' ? 'D' : s.tag === 'failure' ? 'F' : setIdx + 1}
-                </button>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  max="2000"
-                  aria-label={`${ex.name} set ${setIdx + 1} weight (${unit})`}
-                  value={Number(kgToDisplay(s.weight, unit).toFixed(1))}
-                  onChange={e =>
-                    updateSet(
-                      exIdx,
-                      setIdx,
-                      'weight',
-                      Math.max(0, Math.min(2000, Number(displayToKg(Number(e.target.value) || 0, unit).toFixed(2))))
-                    )
-                  }
-                />
-                <input
-                  type="number"
-                  min="1"
-                  max="500"
-                  aria-label={`${ex.name} set ${setIdx + 1} reps`}
-                  value={s.reps}
-                  onChange={e =>
-                    updateSet(exIdx, setIdx, 'reps', Math.max(1, Math.min(500, Math.floor(Number(e.target.value) || 1))))
-                  }
-                />
-                <button
-                  type="button"
-                  className="icon-btn-tiny"
-                  disabled={ex.sets.length <= 1}
-                  aria-label="Remove set"
-                  onClick={() => removeSet(exIdx, setIdx)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
+              <WebEditorSetRow
+                key={`${ex.name}-${setIdx}-${unit}`}
+                exerciseName={ex.name}
+                index={setIdx}
+                set={s}
+                unit={unit}
+                canRemove={ex.sets.length > 1}
+                onCycleTag={() => cycleTag(exIdx, setIdx)}
+                onWeightKgChange={kg => updateSet(exIdx, setIdx, 'weight', kg)}
+                onRepsChange={reps => updateSet(exIdx, setIdx, 'reps', reps)}
+                onRemove={() => removeSet(exIdx, setIdx)}
+              />
             ))}
           </div>
         ))}
@@ -198,5 +165,111 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
         </div>
       </form>
     </Sheet>
+  );
+}
+
+function WebEditorSetRow({
+  exerciseName,
+  index,
+  set,
+  unit,
+  canRemove,
+  onCycleTag,
+  onWeightKgChange,
+  onRepsChange,
+  onRemove,
+}: {
+  exerciseName: string;
+  index: number;
+  set: SetLog;
+  unit: WeightUnit;
+  canRemove: boolean;
+  onCycleTag: () => void;
+  onWeightKgChange: (kg: number) => void;
+  onRepsChange: (reps: number) => void;
+  onRemove: () => void;
+}) {
+  const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
+  const [repsText, setRepsText] = useState(String(set.reps));
+  const [wFocus, setWFocus] = useState(false);
+  const [rFocus, setRFocus] = useState(false);
+
+  useEffect(() => {
+    if (!wFocus) setWeightText(String(kgToDisplay(set.weight, unit)));
+  }, [set.weight, unit, wFocus]);
+
+  useEffect(() => {
+    if (!rFocus) setRepsText(String(set.reps));
+  }, [set.reps, rFocus]);
+
+  return (
+    <div className="editor-set-row">
+      <button
+        type="button"
+        className={`set-tag-btn ${set.tag ?? ''}`}
+        title="Click to cycle Normal / Drop / Failure tag"
+        onClick={onCycleTag}
+      >
+        {set.tag === 'drop' ? 'D' : set.tag === 'failure' ? 'F' : index + 1}
+      </button>
+      <input
+        type="number"
+        step="0.5"
+        min="0"
+        max="2000"
+        aria-label={`${exerciseName} set ${index + 1} weight (${unit})`}
+        value={weightText}
+        onFocus={e => {
+          setWFocus(true);
+          e.currentTarget.select();
+        }}
+        onChange={e => {
+          const val = e.target.value;
+          setWeightText(val);
+          const parsed = Number(val);
+          if (val.trim() === '') {
+            onWeightKgChange(0);
+          } else if (Number.isFinite(parsed)) {
+            onWeightKgChange(Math.max(0, Math.min(2000, Number(displayToKg(parsed, unit).toFixed(2)))));
+          }
+        }}
+        onBlur={() => {
+          setWFocus(false);
+          setWeightText(String(kgToDisplay(set.weight, unit)));
+        }}
+      />
+      <input
+        type="number"
+        min="1"
+        max="500"
+        aria-label={`${exerciseName} set ${index + 1} reps`}
+        value={repsText}
+        onFocus={e => {
+          setRFocus(true);
+          e.currentTarget.select();
+        }}
+        onChange={e => {
+          const val = e.target.value;
+          setRepsText(val);
+          const parsed = Number(val);
+          if (Number.isFinite(parsed) && parsed >= 1) {
+            onRepsChange(Math.max(1, Math.min(500, Math.floor(parsed))));
+          }
+        }}
+        onBlur={() => {
+          setRFocus(false);
+          setRepsText(String(set.reps));
+        }}
+      />
+      <button
+        type="button"
+        className="icon-btn-tiny"
+        disabled={!canRemove}
+        aria-label="Remove set"
+        onClick={onRemove}
+      >
+        <Trash2 size={14} />
+      </button>
+    </div>
   );
 }

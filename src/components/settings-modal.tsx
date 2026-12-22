@@ -21,6 +21,7 @@ export default function SettingsModal({ settings, onSave, onClose }: Props) {
   const [restSeconds, setRestSeconds] = useState(settings.defaultRestSeconds);
   const [autoStart, setAutoStart] = useState(settings.autoStartRestTimer);
   const [restSound, setRestSound] = useState(settings.restTimerSound !== false);
+  const [skipWarmups, setSkipWarmups] = useState(Boolean(settings.skipWarmups));
   const [notifStatus, setNotifStatus] = useState<string>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
@@ -45,6 +46,7 @@ export default function SettingsModal({ settings, onSave, onClose }: Props) {
       defaultRestSeconds: restSeconds,
       autoStartRestTimer: autoStart,
       restTimerSound: restSound,
+      skipWarmups,
     });
     onClose();
   }
@@ -139,6 +141,18 @@ export default function SettingsModal({ settings, onSave, onClose }: Props) {
               setRestSound(checked);
               if (checked) playGymChime();
             }}
+          />
+        </label>
+
+        <label className="toggle-row">
+          <div>
+            <b>Skip warm-up steps by default</b>
+            <small>Start sessions directly at Exercise 1 (you can still access warm-ups in All exercises).</small>
+          </div>
+          <input
+            type="checkbox"
+            checked={skipWarmups}
+            onChange={e => setSkipWarmups(e.target.checked)}
           />
         </label>
 

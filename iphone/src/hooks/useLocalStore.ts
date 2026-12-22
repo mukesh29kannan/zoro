@@ -1,10 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { initialStore, isStore, type Store } from '../lib/training';
+import { initialStore, isStore, type Draft, type Store } from '../lib/training';
 
 const STORE_KEY = 'form.v1';
+const DRAFT_KEY = 'form.draft.v1';
 const RECOVERY_KEY = 'form.recovery';
+
+function onlyDraftChanged(prev: Store, next: Store): boolean {
+  return (
+    prev.sessions === next.sessions &&
+    prev.steps === next.steps &&
+    prev.health === next.health &&
+    prev.preferences === next.preferences &&
+    prev.profile === next.profile &&
+    prev.settings === next.settings &&
+    prev.bodyWeightLog === next.bodyWeightLog &&
+    prev.exerciseNotes === next.exerciseNotes &&
+    prev.customExercises === next.customExercises &&
+    prev.lastBackupAt === next.lastBackupAt
+  );
+}
 
 export function useLocalStore() {
   const [data, setData] = useState<Store>(initialStore);
@@ -16,7 +32,8 @@ export function useLocalStore() {
   const [saving, setSaving] = useState(false);
 
   const locked = useRef(false);
-  const dirty = useRef(false);
+  const mainDirty = useRef(false);
+  const draftDirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const writeChain = useRef<Promise<boolean>>(Promise.resolve(true));
 
@@ -34,11 +51,21 @@ export function useLocalStore() {
   }, []);
 
   const flushAsync = useCallback(async (): Promise<boolean> => {
-    if (!dirty.current || locked.current) return !locked.current;
-    const raw = JSON.stringify(current.current);
+    if ((!mainDirty.current && !draftDirty.current) || locked.current) return !locked.current;
     try {
-      await AsyncStorage.setItem(STORE_KEY, raw);
-      dirty.current = false;
+      if (draftDirty.current) {
+        if (current.current.draft) {
+          await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(current.current.draft));
+        } else {
+          await AsyncStorage.removeItem(DRAFT_KEY);
+        }
+        draftDirty.current = false;
+      }
+      if (mainDirty.current) {
+        const raw = JSON.stringify({ ...current.current, draft: null });
+        await AsyncStorage.setItem(STORE_KEY, raw);
+        mainDirty.current = false;
+      }
       setSaving(false);
       setError('');
       return true;
@@ -58,33 +85,45 @@ export function useLocalStore() {
     if (timer.current) clearTimeout(timer.current);
     setReady(false);
     try {
-      const raw = await AsyncStorage.getItem(STORE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (!isStore(parsed)) {
+      const [rawMain, rawDraft] = await Promise.all([
+        AsyncStorage.getItem(STORE_KEY),
+        AsyncStorage.getItem(DRAFT_KEY),
+      ]);
+      if (rawMain) {
+        const parsedMain: unknown = JSON.parse(rawMain);
+        const parsedDraft = rawDraft ? (JSON.parse(rawDraft) as Draft) : undefined;
+        const combined =
+          parsedMain && typeof parsedMain === 'object' && !Array.isArray(parsedMain) && parsedDraft !== undefined
+            ? { ...(parsedMain as Record<string, unknown>), draft: parsedDraft }
+            : parsedMain;
+
+        if (!isStore(combined)) {
           protect(
             'Saved data could not be read. It is protected from being overwritten. Export the original file or restore a valid backup.',
-            raw
+            rawMain
           );
         } else {
           locked.current = false;
-          dirty.current = false;
+          mainDirty.current = false;
+          draftDirty.current = false;
           setBlocked(false);
           setProtectedRaw(null);
           setError('');
           const hasRecords =
-            parsed.sessions.length > 0 ||
-            parsed.draft !== null ||
-            parsed.health !== undefined ||
-            Object.keys(parsed.steps).length > 0;
+            combined.sessions.length > 0 ||
+            combined.draft !== null ||
+            combined.health !== undefined ||
+            Object.keys(combined.steps).length > 0;
           accept({
-            ...parsed,
-            preferences: parsed.preferences ?? (hasRecords ? { programId: 'hybrid', customPrograms: [] } : undefined),
+            ...combined,
+            preferences:
+              combined.preferences ?? (hasRecords ? { programId: 'hybrid', customPrograms: [] } : undefined),
           });
         }
       } else {
         locked.current = false;
-        dirty.current = false;
+        mainDirty.current = false;
+        draftDirty.current = false;
         setBlocked(false);
         setProtectedRaw(null);
         setError('');
@@ -132,8 +171,15 @@ export function useLocalStore() {
         setError('This change contains invalid data and could not be saved.');
         return false;
       }
+      const draftOnly = onlyDraftChanged(current.current, next);
+      const draftChanged = current.current.draft !== next.draft;
       accept(next);
-      dirty.current = true;
+      if (draftOnly) {
+        draftDirty.current = true;
+      } else {
+        mainDirty.current = true;
+        if (draftChanged) draftDirty.current = true;
+      }
       setSaving(true);
       if (timer.current) {
         clearTimeout(timer.current);
@@ -143,7 +189,7 @@ export function useLocalStore() {
         timer.current = setTimeout(() => {
           timer.current = null;
           void enqueueFlush();
-        }, 400);
+        }, 350);
         return true;
       }
       void enqueueFlush();
@@ -164,10 +210,15 @@ export function useLocalStore() {
         if (previous) {
           await AsyncStorage.setItem(RECOVERY_KEY, previous);
         }
-        const raw = JSON.stringify(next);
-        await AsyncStorage.setItem(STORE_KEY, raw);
+        await AsyncStorage.setItem(STORE_KEY, JSON.stringify({ ...next, draft: null }));
+        if (next.draft) {
+          await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(next.draft));
+        } else {
+          await AsyncStorage.removeItem(DRAFT_KEY);
+        }
         locked.current = false;
-        dirty.current = false;
+        mainDirty.current = false;
+        draftDirty.current = false;
         setBlocked(false);
         setProtectedRaw(null);
         setSaving(false);
