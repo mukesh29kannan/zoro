@@ -150,15 +150,18 @@ export type PlateBreakdown = {
   perSide: number[];
   remainder: number;
   unit: WeightUnit;
+  invalid?: boolean;
+  belowBar?: boolean;
 };
 
 export function calculatePlates(targetKg: number, unit: WeightUnit, barKg = 20): PlateBreakdown {
-  const bar = unit === 'kg' ? barKg : barKg === 20 ? 45 : kgToDisplay(barKg, 'lbs');
+  const bar = kgToDisplay(Number.isFinite(barKg) && barKg >= 0 && barKg <= 50 ? barKg : 20, unit);
+  if (!Number.isFinite(targetKg) || targetKg < 0 || targetKg > 2000 || !Number.isFinite(barKg) || barKg < 0 || barKg > 50) return { barWeight: bar, perSide: [], remainder: 0, unit, invalid: true };
   const target = kgToDisplay(targetKg, unit);
   const available = unit === 'kg' ? [25, 20, 15, 10, 5, 2.5, 1.25] : [45, 35, 25, 10, 5, 2.5];
 
   if (target <= bar) {
-    return { barWeight: bar, perSide: [], remainder: 0, unit };
+    return { barWeight: bar, perSide: [], remainder: 0, unit, belowBar: target < bar };
   }
 
   let sideRemaining = (target - bar) / 2;

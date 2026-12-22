@@ -1,4 +1,4 @@
-import { createDraft, plans, warmupsFor, type Draft, type Session } from './training.ts';
+import { createDraft, createExerciseLog, plans, warmupsFor, type Draft, type Session } from './training.ts';
 import { exerciseNames, homeExerciseNames } from './exercise-names.ts';
 
 export const substitutionGroups = [
@@ -46,24 +46,11 @@ export function createSelectedDraft(
     throw new Error('Choose different supported exercises.');
   }
   const draft: Draft = custom
-    ? { name, exercises: [], activeIndex: 0, startedAt: new Date().toISOString() }
+    ? { name, exercises: [], activeIndex: 0, startedAt: date.toISOString() }
     : createDraft(name, sessions, date);
   return {
     ...draft,
     warmups: warmupsFor(name, exercises[0], exercises.every(n => homeExerciseNames.includes(n))),
-    exercises: exercises.map(exerciseName => {
-      const previous = [...sessions]
-        .reverse()
-        .flatMap(s => s.exercises)
-        .find(e => e.name === exerciseName);
-      return {
-        name: exerciseName,
-        sets: Array.from({ length: 3 }, (_, i) => ({
-          weight: previous?.sets[i]?.weight ?? 0,
-          reps: previous?.sets[i]?.reps ?? 10,
-          done: false,
-        })),
-      };
-    }),
+    exercises: exercises.map(exerciseName => createExerciseLog(exerciseName, sessions)),
   };
 }

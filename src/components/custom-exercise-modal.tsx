@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Check } from 'lucide-react';
 import { exerciseNames } from '@/lib/exercise-names';
 import type { CustomExercise } from '@/lib/training';
+import { isCustomExercise } from '../../packages/form-core/validation';
 import Sheet from './sheet';
 
 type Props = {
@@ -63,13 +64,18 @@ export default function CustomExerciseModal({ existingCustom, onCreate, onClose 
       .split('\n')
       .map(s => s.trim())
       .filter(Boolean);
-    onCreate({
+    const exercise: CustomExercise = {
       name: trimmed,
       muscles,
       equipment,
       environments: homeFriendly ? ['home', 'gym'] : ['gym'],
       ...(lines.length > 0 ? { instructions: lines } : {}),
-    });
+    };
+    if (!isCustomExercise(exercise)) {
+      setError('Choose another name and keep instructions to 30 lines of 500 characters each.');
+      return;
+    }
+    onCreate(exercise);
     onClose();
   }
 

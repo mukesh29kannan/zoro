@@ -7,6 +7,7 @@ import Sheet from './sheet';
 type Props = {
   initialWeightKg: number;
   unit: WeightUnit;
+  defaultBarWeightKg?: number;
   onClose: () => void;
 };
 
@@ -26,24 +27,21 @@ function plateColor(plate: number, unit: WeightUnit): string {
   return '#8e9688';
 }
 
-export default function PlateCalculatorModal({ initialWeightKg, unit, onClose }: Props) {
+export default function PlateCalculatorModal({ initialWeightKg, unit, defaultBarWeightKg = 20, onClose }: Props) {
   const [target, setTarget] = useState(
     String(initialWeightKg > 0 ? kgToDisplay(initialWeightKg, unit) : unit === 'kg' ? 60 : 135)
   );
-  const [barWeightKg, setBarWeightKg] = useState(20);
+  const [barWeightKg, setBarWeightKg] = useState(defaultBarWeightKg);
 
   const result = useMemo(() => {
     const val = Number(target);
-    const kg = Number.isFinite(val) ? displayToKg(val, unit) : 0;
+    const kg = target.trim() && Number.isFinite(val) && val >= 0 ? displayToKg(val, unit) : NaN;
     return calculatePlates(kg, unit, barWeightKg);
   }, [target, unit, barWeightKg]);
 
   const achieved = Math.round((result.barWeight + result.perSide.reduce((s, p) => s + p, 0) * 2) * 10) / 10;
-  const barChoices = [
-    { kg: 20, label: unit === 'kg' ? '20 kg' : '45 lbs' },
-    { kg: 15, label: unit === 'kg' ? '15 kg' : '35 lbs' },
-    { kg: 10, label: unit === 'kg' ? '10 kg' : '25 lbs' },
-  ];
+  const standardBars = unit === 'kg' ? [20, 15, 10] : [45, 35, 25].map(value => displayToKg(value, 'lbs'));
+  const barChoices = [...new Set([defaultBarWeightKg, ...standardBars])].map(kg => ({ kg, label: `${kgToDisplay(kg, unit)} ${unit}` }));
 
   return (
     <Sheet title="Barbell plate calculator" onClose={onClose}>
@@ -57,6 +55,7 @@ export default function PlateCalculatorModal({ initialWeightKg, unit, onClose }:
             type="number"
             inputMode="decimal"
             min="0"
+            max={kgToDisplay(2000, unit)}
             step={unit === 'kg' ? '2.5' : '5'}
             value={target}
             onChange={e => setTarget(e.target.value)}
@@ -79,6 +78,8 @@ export default function PlateCalculatorModal({ initialWeightKg, unit, onClose }:
           </div>
         </div>
 
+        {result.invalid && <p className="error" role="alert">Enter a total from 0 to {kgToDisplay(2000, unit)} {unit}.</p>}
+        {result.belowBar && <p className="feature-muted" role="status">This target is lighter than the selected bar. Choose a lighter bar before adding plates.</p>}
         <div className="plate-visual-card">
           <div className="barbell-diagram" aria-hidden="true">
             <div className="bar-shaft" />

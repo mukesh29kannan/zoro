@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { ArrowRight, CalendarDays, ChevronDown, Flame, List } from 'lucide-react';
 import { rotationForDate, weeklyExercises, warmupsFor } from '@/lib/training';
-import { ExercisePhotos } from './workout-session';
+import { ExercisePhotos } from './exercise-media';
 
 export default function TodaysPlan({ name, ready, onOpen }: { name: string; ready: boolean; onOpen: (view: 'single' | 'all') => void }) {
   const [showNext, setShowNext] = useState(false);

@@ -1,7 +1,9 @@
 import type { CustomExercise, Session } from './training.ts';
+import { isCustomExercise } from './validation.ts';
 import { validDay } from './health-import.ts';
 import { exerciseNames } from './exercise-names.ts';
 import { profileFacts, type Profile } from './profile.ts';
+import { exerciseSeconds, exerciseVolume, isTimedExercise, setSeconds } from './exercise-metrics.ts';
 
 export { exerciseNames } from './exercise-names.ts';
 
@@ -342,19 +344,9 @@ export function decodeSharedSplit(
     };
     if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.w) || parsed.w.length !== 7) return null;
 
-    const customExercises: CustomExercise[] = Array.isArray(parsed.c)
-      ? parsed.c.filter(
-          c =>
-            !!c &&
-            typeof c.name === 'string' &&
-            !!c.name.trim() &&
-            c.name.length <= 80 &&
-            Array.isArray(c.muscles) &&
-            c.muscles.length > 0 &&
-            typeof c.equipment === 'string' &&
-            !!c.equipment.trim()
-        )
-      : [];
+    if (parsed.c !== undefined && (!Array.isArray(parsed.c) || parsed.c.length > 100 || !parsed.c.every(isCustomExercise))) return null;
+    const customExercises: CustomExercise[] = parsed.c ?? [];
+    if (new Set(customExercises.map(c => c.name.toLocaleLowerCase())).size !== customExercises.length) return null;
 
     const program: Program = {
       id: newId.startsWith('custom-') ? newId : `custom-${newId}`,
@@ -378,8 +370,8 @@ export function decodeSharedSplit(
 export function exerciseInsights(name: string, sessions: Session[]) {
   const history = sessions
     .map((s, index) => {
-      const sets = s.exercises
-        .filter(e => e.name === name)
+      const exercises = s.exercises.filter(e => e.name === name);
+      const sets = exercises
         .flatMap(e => e.sets)
         .filter(st => st.done);
       return {
@@ -387,9 +379,12 @@ export function exerciseInsights(name: string, sessions: Session[]) {
         index,
         date: s.date,
         sets: sets.length,
-        volume: sets.reduce((n, st) => n + st.weight * st.reps, 0),
+        volume: exercises.reduce((sum, exercise) => sum + exerciseVolume(exercise), 0),
+        seconds: exercises.reduce((sum, exercise) => sum + exerciseSeconds(exercise), 0),
+        timed: exercises.some(isTimedExercise),
+        bestSeconds: Math.max(0, ...exercises.filter(isTimedExercise).flatMap(e => e.sets.filter(st => st.done).map(setSeconds))),
         best: Math.max(0, ...sets.map(st => st.weight)),
-        reps: sets.reduce((n, st) => n + st.reps, 0),
+        reps: exercises.filter(e => !isTimedExercise(e)).reduce((sum, e) => sum + e.sets.reduce((n, st) => n + (st.done ? st.reps : 0), 0), 0),
       };
     })
     .filter(s => s.sets > 0)
@@ -397,6 +392,9 @@ export function exerciseInsights(name: string, sessions: Session[]) {
 
   return {
     history,
+    seconds: history.reduce((sum, entry) => sum + entry.seconds, 0),
+    bestSeconds: Math.max(0, ...history.map(entry => entry.bestSeconds)),
+    timed: history.some(entry => entry.timed),
     sessions: history.length,
     sets: history.reduce((n, s) => n + s.sets, 0),
     volume: history.reduce((n, s) => n + s.volume, 0),

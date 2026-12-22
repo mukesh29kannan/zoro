@@ -1,26 +1,21 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { initialStore, isStore, type Draft, type Store } from '@/lib/training';
+import { initialStore, isStore, type Store } from '@/lib/training';
+import {
+  commitDraft, commitStore, protectedStorageText, readPersistedStore, readRecoveryStore,
+  readStorageState, readRecoveryText, STORAGE_KEYS, StorageConflictError, type StorageState,
+} from '../../packages/form-core/browser-storage';
+import { rememberSessionStore } from '@/lib/session-memory';
 
-const MAIN_KEY = 'form.v1';
-const DRAFT_KEY = 'form.draft.v1';
-
-function onlyDraftChanged(prev: Store, next: Store): boolean {
-  return (
-    prev.sessions === next.sessions &&
-    prev.steps === next.steps &&
-    prev.health === next.health &&
-    prev.preferences === next.preferences &&
-    prev.profile === next.profile &&
-    prev.settings === next.settings &&
-    prev.bodyWeightLog === next.bodyWeightLog &&
-    prev.exerciseNotes === next.exerciseNotes &&
-    prev.customExercises === next.customExercises &&
-    prev.lastBackupAt === next.lastBackupAt
-  );
+export type StoreUpdate = Store | ((current: Store) => Store);
+function onlyDraftChanged(previous: Store, next: Store) {
+  const { draft: oldDraft, ...before } = previous;
+  const { draft: newDraft, ...after } = next;
+  void oldDraft; void newDraft;
+  return Object.keys({ ...before, ...after }).every(key =>
+    before[key as keyof typeof before] === after[key as keyof typeof after]);
 }
-
 export function useLocalStore() {
   const [data, setData] = useState<Store>(initialStore);
   const current = useRef(data);
@@ -29,216 +24,97 @@ export function useLocalStore() {
   const [protectedRaw, setProtectedRaw] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [saving, setSaving] = useState(false);
-  const lastMainRaw = useRef<string | null>(null);
-  const lastDraftRaw = useRef<string | null>(null);
+  const [recoveryData, setRecoveryData] = useState<Store | null>(null);
+  const [recoveryRaw, setRecoveryRaw] = useState<string | null>(null);
+  const disk = useRef<StorageState>({ mainRaw: null, draftRaw: null });
   const locked = useRef(false);
-  const mainDirty = useRef(false);
-  const draftDirty = useRef(false);
+  const dirty = useRef<'archive' | 'draft' | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushRef = useRef<() => boolean>(() => false);
 
-  function accept(next: Store) {
-    current.current = next;
-    setData(next);
+  function accept(next: Store) { current.current = next; rememberSessionStore(next); setData(next); }
+  function protect(message: string, state = disk.current) {
+    locked.current = true; setBlocked(true); setSaving(false);
+    setProtectedRaw(protectedStorageText(state)); setError(message);
   }
-
-  function protect(message: string, raw: string | null) {
-    locked.current = true;
-    setBlocked(true);
-    setSaving(false);
-    setProtectedRaw(raw);
-    setError(message);
-  }
-
   function flush() {
-    if ((!mainDirty.current && !draftDirty.current) || locked.current) return !locked.current;
+    if (!dirty.current || locked.current) return !locked.current;
     try {
-      const diskMain = localStorage.getItem(MAIN_KEY);
-      const diskDraft = localStorage.getItem(DRAFT_KEY);
-      if (diskMain !== lastMainRaw.current || diskDraft !== lastDraftRaw.current) {
-        protect(
-          'Another tab changed your records. Export your current work, then reload saved data before continuing.',
-          diskMain
-        );
-        return false;
-      }
-
-      // Hot key: write only the small active draft payload during live workout typing.
-      if (draftDirty.current) {
-        if (current.current.draft) {
-          const rawDraft = JSON.stringify(current.current.draft);
-          localStorage.setItem(DRAFT_KEY, rawDraft);
-          lastDraftRaw.current = rawDraft;
-        } else {
-          localStorage.removeItem(DRAFT_KEY);
-          lastDraftRaw.current = null;
-        }
-        draftDirty.current = false;
-      }
-
-      // Cold key: write full archive (with draft stripped so it is not duplicated).
-      if (mainDirty.current) {
-        const coldStore: Store = { ...current.current, draft: null };
-        const rawMain = JSON.stringify(coldStore);
-        localStorage.setItem(MAIN_KEY, rawMain);
-        lastMainRaw.current = rawMain;
-        mainDirty.current = false;
-      }
-
+      disk.current = dirty.current === 'draft'
+        ? commitDraft(localStorage, current.current, disk.current)
+        : commitStore(localStorage, current.current, disk.current);
+      dirty.current = null; setSaving(false); setError(''); return true;
+    } catch (cause) {
       setSaving(false);
-      setError('');
-      return true;
-    } catch {
-      setSaving(false);
-      setError('Storage is unavailable or full. Changes are in memory; export a backup before closing.');
+      if (cause instanceof StorageConflictError) {
+        let latest = disk.current; try { latest = readStorageState(localStorage); } catch { /* Keep the known snapshot. */ }
+        protect(cause.message, latest);
+      } else setError('Storage is unavailable or full. Changes are in memory; export a backup before closing.');
       return false;
     }
   }
   flushRef.current = flush;
-
   useEffect(() => {
     try {
-      const rawMain = localStorage.getItem(MAIN_KEY);
-      const rawDraft = localStorage.getItem(DRAFT_KEY);
-      lastMainRaw.current = rawMain;
-      lastDraftRaw.current = rawDraft;
-
-      if (rawMain) {
-        const parsedMain: unknown = JSON.parse(rawMain);
-        let parsedDraft: Draft | null | undefined;
-        if (rawDraft) {
-          parsedDraft = JSON.parse(rawDraft) as Draft;
-        }
-        const combined =
-          parsedMain && typeof parsedMain === 'object' && !Array.isArray(parsedMain) && parsedDraft !== undefined
-            ? { ...(parsedMain as Record<string, unknown>), draft: parsedDraft }
-            : parsedMain;
-
-        if (!isStore(combined)) {
-          protect(
-            'Saved data could not be read. It is protected from being overwritten. Download the original file or restore a valid backup.',
-            rawMain
-          );
-        } else {
-          accept({
-            ...combined,
-            preferences:
-              combined.preferences ??
-              (combined.sessions.length || combined.draft || combined.health || Object.keys(combined.steps).length
-                ? { programId: 'hybrid', customPrograms: [] }
-                : undefined),
-          });
-        }
-      } else if (rawDraft) {
-        const parsedDraft = JSON.parse(rawDraft) as Draft;
-        const combined = { ...initialStore, draft: parsedDraft };
-        if (isStore(combined)) accept(combined);
-      }
-    } catch {
-      let raw: string | null = null;
+      disk.current = readStorageState(localStorage);
+      const stored = readPersistedStore(disk.current);
+      accept({ ...stored, preferences: stored.preferences ??
+        (stored.sessions.length || stored.draft || stored.health || Object.keys(stored.steps).length
+          ? { programId: 'hybrid', customPrograms: [] } : undefined) });
       try {
-        raw = localStorage.getItem(MAIN_KEY);
-      } catch {
-        /* Storage access itself can be denied. */
-      }
-      protect('Saved data could not be read. Download the original file if available, or restore a valid backup.', raw);
+        setRecoveryData(readRecoveryStore(localStorage));
+        setRecoveryRaw(readRecoveryText(localStorage));
+      } catch { /* An inaccessible previous backup must not block valid current records. */ }
+    } catch {
+      protect('Saved data could not be read. The archive and active draft are protected. Download the original file or restore a valid backup.');
     }
     setReady(true);
-
-    function onStorage(event: StorageEvent) {
-      if (event.key !== MAIN_KEY && event.key !== DRAFT_KEY && event.key !== null) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== localStorage) return;
+      if (event.key !== STORAGE_KEYS.main && event.key !== STORAGE_KEYS.draft && event.key !== null) return;
       if (timer.current) clearTimeout(timer.current);
-      protect(
-        'Records changed in another tab. Export any current work, then reload saved data to continue.',
-        event.key === MAIN_KEY ? event.newValue : lastMainRaw.current
-      );
-    }
-    const flushHidden = () => {
-      if (document.visibilityState === 'hidden') flushRef.current();
+      let latest = disk.current; try { latest = readStorageState(localStorage); } catch { /* Retain local data for export. */ }
+      protect('Records changed in another tab. Export any current work, then reload saved data to continue.', latest);
     };
-    const flushPage = () => {
-      flushRef.current();
-    };
+    const flushHidden = () => { if (document.visibilityState === 'hidden') flushRef.current(); };
+    const flushPage = () => { flushRef.current(); };
     const beforeClose = (event: BeforeUnloadEvent) => {
-      if (mainDirty.current || draftDirty.current) {
-        flushRef.current();
-        if (mainDirty.current || draftDirty.current) {
-          event.preventDefault();
-          event.returnValue = '';
-        }
-      }
+      if (dirty.current) { flushRef.current(); if (dirty.current) { event.preventDefault(); event.returnValue = ''; } }
     };
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('pagehide', flushPage);
-    window.addEventListener('beforeunload', beforeClose);
-    document.addEventListener('visibilitychange', flushHidden);
+    const beforeUpdate = (event: Event) => { if (!flushRef.current()) event.preventDefault(); };
+    window.addEventListener('form:before-update', beforeUpdate);
+    window.addEventListener('storage', onStorage); window.addEventListener('pagehide', flushPage);
+    window.addEventListener('beforeunload', beforeClose); document.addEventListener('visibilitychange', flushHidden);
     return () => {
-      if (timer.current) clearTimeout(timer.current);
-      flushRef.current();
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('pagehide', flushPage);
-      window.removeEventListener('beforeunload', beforeClose);
-      document.removeEventListener('visibilitychange', flushHidden);
+      if (timer.current) clearTimeout(timer.current); flushRef.current();
+      window.removeEventListener('form:before-update', beforeUpdate);
+      window.removeEventListener('storage', onStorage); window.removeEventListener('pagehide', flushPage);
+      window.removeEventListener('beforeunload', beforeClose); document.removeEventListener('visibilitychange', flushHidden);
     };
   }, []);
-
-  function update(next: Store, options?: { defer?: boolean }) {
+  function update(change: StoreUpdate, options?: { defer?: boolean }) {
     if (!ready || locked.current) return false;
-    if (!isStore(next)) {
-      setError('This change contains invalid data and could not be saved.');
-      return false;
-    }
+    const next = typeof change === 'function' ? change(current.current) : change;
+    if (!isStore(next)) { setError('This change contains invalid data and could not be saved.'); return false; }
+    if (next === current.current) return true;
     const draftOnly = onlyDraftChanged(current.current, next);
-    const draftChanged = current.current.draft !== next.draft;
-    accept(next);
-    if (draftOnly) {
-      draftDirty.current = true;
-    } else {
-      mainDirty.current = true;
-      if (draftChanged) draftDirty.current = true;
-    }
-    setSaving(true);
-    if (timer.current) clearTimeout(timer.current);
-    if (options?.defer) {
-      timer.current = setTimeout(() => flushRef.current(), 350);
-      return true;
-    }
+    accept(next); dirty.current = !draftOnly || dirty.current === 'archive' ? 'archive' : 'draft';
+    setSaving(true); if (timer.current) clearTimeout(timer.current);
+    if (options?.defer) { timer.current = setTimeout(() => flushRef.current(), 350); return true; }
     return flush();
   }
-
   function restore(next: Store) {
     if (!isStore(next)) return false;
     if (timer.current) clearTimeout(timer.current);
     try {
-      const previous = localStorage.getItem(MAIN_KEY);
-      if (previous) localStorage.setItem('form.recovery', previous);
-      const rawMain = JSON.stringify({ ...next, draft: null });
-      localStorage.setItem(MAIN_KEY, rawMain);
-      lastMainRaw.current = rawMain;
-      if (next.draft) {
-        const rawDraft = JSON.stringify(next.draft);
-        localStorage.setItem(DRAFT_KEY, rawDraft);
-        lastDraftRaw.current = rawDraft;
-      } else {
-        localStorage.removeItem(DRAFT_KEY);
-        lastDraftRaw.current = null;
-      }
-      locked.current = false;
-      mainDirty.current = false;
-      draftDirty.current = false;
-      setBlocked(false);
-      setProtectedRaw(null);
-      setSaving(false);
-      accept(next);
-      setError('');
+      disk.current = commitStore(localStorage, next, undefined, true);
+      locked.current = false; dirty.current = null; setBlocked(false); setProtectedRaw(null);
+      setSaving(false); accept(next); setError('');
+      try { setRecoveryData(readRecoveryStore(localStorage)); setRecoveryRaw(readRecoveryText(localStorage)); } catch { /* Restore already committed. */ }
       return true;
     } catch {
-      setError(
-        'The backup could not be saved. Free browser storage and try again. Your current records remain available.'
-      );
-      return false;
+      setError('The backup could not be saved. Your current archive and unfinished workout have not been replaced.'); return false;
     }
   }
-
-  return { data, update, restore, ready, error, saving, blocked, protectedRaw };
+  return { data, update, restore, ready, error, saving, blocked, protectedRaw, recoveryData, recoveryRaw };
 }

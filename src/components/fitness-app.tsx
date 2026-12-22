@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -64,17 +65,19 @@ import { createSelectedDraft } from '@/lib/workout-selection';
 import AppleHealth from './apple-health';
 import BodyWeightCard from './body-weight-card';
 import ConsistencyHeatmap from './consistency-heatmap';
-import CustomExerciseModal from './custom-exercise-modal';
+const CustomExerciseModal = dynamic(() => import('./custom-exercise-modal'));
 import DataTransfer from './data-transfer';
 import { buildMergedCatalog, ExerciseDetails, ExerciseGallery } from './exercise-library';
-import FreestyleWorkoutModal from './freestyle-workout-modal';
+const FreestyleWorkoutModal = dynamic(() => import('./freestyle-workout-modal'));
 import MuscleHeatmapCard from './muscle-heatmap-card';
 import ProfileEditor from './profile-editor';
 import ProgramSetup from './program-setup';
-import SessionEditorModal from './session-editor-modal';
-import SettingsModal from './settings-modal';
+const SessionEditorModal = dynamic(() => import('./session-editor-modal'));
+const SettingsModal = dynamic(() => import('./settings-modal'));
 import ShareWorkoutCard3D from './share-workout-card-3d';
 import Sheet from './sheet';
+import { lockBodyScroll } from './body-scroll-lock';
+import SessionHistory from './session-history';
 import { useLocalStore } from './use-local-store';
 import WeeklyRecapCard3D from './weekly-recap-card-3d';
 import WorkoutSelection from './workout-selection';
@@ -97,7 +100,7 @@ const tierColors: Record<AchievementTierName, string> = {
 };
 
 export default function FitnessApp() {
-  const { data, update, restore, ready, error, saving, blocked, protectedRaw } = useLocalStore();
+  const { data, update, restore, ready, error, saving, blocked, protectedRaw, recoveryData, recoveryRaw } = useLocalStore();
   const [profileOpen, setProfileOpen] = useState(false);
   const [planOpen, setPlanOpen] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
@@ -181,8 +184,7 @@ export default function FitnessApp() {
   useEffect(() => {
     if (!modalOpen) return;
     const previous = document.activeElement as HTMLElement | null;
-    const oldOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const releaseScroll = lockBodyScroll();
     const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"]');
     const dialog = dialogs[dialogs.length - 1];
     const focusable = () =>
@@ -197,6 +199,7 @@ export default function FitnessApp() {
     });
     focusable()[0]?.focus();
     function onKey(event: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return;
       if (event.key === 'Escape') {
         if (document.querySelector('dialog[open]')) return;
         setLogging(false);
@@ -220,7 +223,7 @@ export default function FitnessApp() {
     }
     document.addEventListener('keydown', onKey);
     return () => {
-      document.body.style.overflow = oldOverflow;
+      releaseScroll();
       document.removeEventListener('keydown', onKey);
       backgrounds.forEach(el => {
         el.inert = false;
@@ -403,7 +406,7 @@ export default function FitnessApp() {
     update({ ...data, draft: null });
     setConfirmDiscardDraft(false);
     showUndo('Workout draft discarded', () => {
-      update({ ...data, draft: removedDraft });
+      update(current => current.draft ? current : { ...current, draft: removedDraft });
     });
   }
 
@@ -569,10 +572,7 @@ export default function FitnessApp() {
     setEditingSession(null);
     if (removed) {
       showUndo(`Deleted “${removed.name}”`, () => {
-        update({
-          ...data,
-          sessions: [...remaining, removed].sort((a, b) => a.date.localeCompare(b.date)),
-        });
+        update(current => ({ ...current, sessions: current.sessions.some(s => s.id === removed.id) ? current.sessions : [...current.sessions, removed].sort((a, b) => a.date.localeCompare(b.date)) }));
       });
     }
   }
@@ -580,7 +580,8 @@ export default function FitnessApp() {
   function logBodyWeight(date: string, weightKg: number) {
     if (blocked) return;
     const nextLog = upsertBodyWeight(data.bodyWeightLog, date, weightKg);
-    const nextProfile = data.profile ? { ...data.profile, weightKg } : undefined;
+    const latestWeight = nextLog[nextLog.length - 1]?.weightKg;
+    const nextProfile = data.profile && latestWeight !== undefined ? { ...data.profile, weightKg: latestWeight } : undefined;
     update({
       ...data,
       bodyWeightLog: nextLog,
@@ -590,7 +591,9 @@ export default function FitnessApp() {
 
   function deleteBodyWeight(date: string) {
     if (blocked) return;
-    update({ ...data, bodyWeightLog: (data.bodyWeightLog ?? []).filter(e => e.date !== date) });
+    const log = (data.bodyWeightLog ?? []).filter(e => e.date !== date);
+    const weightKg = [...log].sort((a, b) => a.date.localeCompare(b.date)).at(-1)?.weightKg;
+    update({ ...data, bodyWeightLog: log, ...(data.profile ? { profile: { ...data.profile, weightKg } } : {}) });
   }
 
   if (!ready || !now) {
@@ -607,6 +610,7 @@ export default function FitnessApp() {
       <MotionConfig reducedMotion="user">
         {data.profile ? (
           <ProgramSetup
+            recoveryData={recoveryData} recoveryRaw={recoveryRaw}
             firstTime
             data={data}
             onSave={savePreferences}
@@ -614,7 +618,7 @@ export default function FitnessApp() {
             onEditProfile={() => setProfileOpen(true)}
           />
         ) : (
-          <ProfileEditor firstTime data={data} onRestore={restoreBackup} onSave={saveProfile} />
+          <ProfileEditor firstTime recoveryData={recoveryData} recoveryRaw={recoveryRaw} data={data} onRestore={restoreBackup} onSave={saveProfile} />
         )}
         {profileOpen && (
           <Sheet title="Your profile" onClose={() => setProfileOpen(false)}>
@@ -815,7 +819,7 @@ export default function FitnessApp() {
                 <p className="feature-muted">
                   {error} Export your current work before reloading saved data.
                 </p>
-                <DataTransfer data={data} onRestore={restoreBackup} protectedRaw={protectedRaw} />
+                <DataTransfer recoveryData={recoveryData} recoveryRaw={recoveryRaw} data={data} onRestore={restoreBackup} protectedRaw={protectedRaw} />
                 <button className="secondary" onClick={() => window.location.reload()}>
                   Reload saved data
                 </button>
@@ -1203,101 +1207,9 @@ export default function FitnessApp() {
                   )}
                 </section>
 
-                <section className="panel recent">
-                  <div className="section-heading">
-                    <div>
-                      <h3>Recent sessions</h3>
-                      <p>Inspect, edit, or share any workout in 3D.</p>
-                    </div>
-                    <Activity size={19} />
-                  </div>
-                  {data.sessions.length ? (
-                    [...data.sessions]
-                      .reverse()
-                      .slice(0, tab === 'Training' ? 20 : 3)
-                      .map(s => {
-                        const prior = data.sessions.filter(p => p.id !== s.id && p.date <= s.date);
-                        return (
-                          <details key={s.id} className="session">
-                            <summary>
-                              <span className="session-icon">
-                                <Dumbbell size={18} />
-                              </span>
-                              <span>
-                                <b>{s.name}</b>
-                                <small>
-                                  {s.date} · {s.exercises.length} exercises
-                                  {s.durationMinutes ? ` · ${s.durationMinutes}m` : ''}
-                                </small>
-                              </span>
-                              <span className="session-volume">{formatVolume(volume(s), unit)}</span>
-                            </summary>
-                            <div className="session-details">
-                              {s.note && <p className="session-note-quote">“{s.note}”</p>}
-                              {s.exercises.map(e => (
-                                <p key={e.name}>
-                                  <button
-                                    className="history-exercise"
-                                    onClick={() => setViewExercise(e.name)}
-                                  >
-                                    {e.name} <ChevronRight size={13} />
-                                  </button>
-                                  <br />
-                                  {e.sets
-                                    .map(
-                                      st =>
-                                        `${formatWeight(st.weight, unit)} × ${st.reps}${
-                                          st.tag === 'drop' ? ' (D)' : st.tag === 'failure' ? ' (F)' : ''
-                                        }`
-                                    )
-                                    .join(' · ')}
-                                  {e.note && <span className="session-ex-note"> · Note: {e.note}</span>}
-                                </p>
-                              ))}
-                              <div className="session-card-actions">
-                                <button
-                                  type="button"
-                                  className="rest-mini-btn"
-                                  disabled={!canEdit}
-                                  onClick={() => setEditingSession(s)}
-                                >
-                                  <Pencil size={13} /> Edit / Delete
-                                </button>
-                                <button
-                                  type="button"
-                                  className="rest-mini-btn lime"
-                                  onClick={() =>
-                                    setShareTarget({ session: s, prs: detectSessionPRs(s, prior) })
-                                  }
-                                >
-                                  <Share2 size={13} /> Share 3D Card
-                                </button>
-                              </div>
-                            </div>
-                          </details>
-                        );
-                      })
-                  ) : (
-                    <div className="empty-history">
-                      <div>
-                        <Dumbbell size={25} />
-                      </div>
-                      <h4>A clean slate. A strong start.</h4>
-                      <p>
-                        Your completed workouts will live here.
-                        <br />
-                        Let’s make the first one count.
-                      </p>
-                      <button
-                        className="text-button"
-                        disabled={!canEdit}
-                        onClick={quickStartHero}
-                      >
-                        Start your first workout <ArrowRight size={16} />
-                      </button>
-                    </div>
-                  )}
-                </section>
+                <SessionHistory sessions={data.sessions} unit={unit} canEdit={canEdit} full={tab === 'Training'} today={today}
+                  onViewExercise={setViewExercise} onEdit={setEditingSession} onStart={quickStartHero}
+                  onShare={session => setShareTarget({ session, prs: detectSessionPRs(session, data.sessions.filter(prior => prior.id !== session.id && prior.date <= session.date)) })} />
               </div>
             )}
 
@@ -1441,7 +1353,7 @@ export default function FitnessApp() {
 
             {tab === 'Training' && (
               <section className="panel transfer-panel" style={{ marginTop: 22 }}>
-                <DataTransfer data={data} onRestore={restoreBackup} onExport={exportData} />
+                <DataTransfer recoveryData={recoveryData} recoveryRaw={recoveryRaw} data={data} onRestore={restoreBackup} onExport={exportData} />
               </section>
             )}
 
@@ -1493,6 +1405,7 @@ export default function FitnessApp() {
         {planOpen && (
           <Sheet title="Training splits" wide onClose={() => setPlanOpen(false)}>
             <ProgramSetup
+            recoveryData={recoveryData} recoveryRaw={recoveryRaw}
               data={data}
               onSave={savePreferences}
               onRestore={restoreBackup}
@@ -1511,6 +1424,7 @@ export default function FitnessApp() {
         {backupOpen && (
           <Sheet title="Backup and transfer" onClose={() => setBackupOpen(false)}>
             <DataTransfer
+                recoveryData={recoveryData} recoveryRaw={recoveryRaw}
               data={data}
               onRestore={restoreBackup}
               onExport={exportData}

@@ -1,4 +1,5 @@
 import { dateKey, type ExerciseLog, type Session } from './training.ts';
+import { isTimedExercise } from './exercise-metrics.ts';
 
 export function estimated1RM(weightKg: number, reps: number): number {
   if (!Number.isFinite(weightKg) || weightKg <= 0 || !Number.isInteger(reps) || reps <= 0) return 0;
@@ -30,7 +31,7 @@ export function exerciseRecords(name: string, sessions: Session[]): ExercisePRSu
 
   for (const s of sessions) {
     const sets = s.exercises
-      .filter(e => e.name === name)
+      .filter(e => e.name === name && !isTimedExercise(e))
       .flatMap(e => e.sets)
       .filter(st => st.done);
     if (!sets.length) continue;
@@ -82,6 +83,7 @@ export function detectSessionPRs(
   const prs: SessionPRBadge[] = [];
 
   for (const ex of session.exercises) {
+    if (isTimedExercise(ex)) continue;
     const doneSets = ex.sets.filter(s => s.done && s.weight > 0 && s.reps > 0);
     if (!doneSets.length) continue;
 

@@ -1,5 +1,13 @@
 import { test, expect, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
+import { readPersistedStore } from '../../packages/form-core/browser-storage';
+
+async function saved(page: Page) {
+  return readPersistedStore(await page.evaluate(() => ({ mainRaw: localStorage.getItem('form.v1'), draftRaw: localStorage.getItem('form.draft.v1') })));
+}
+async function training(page: Page) {
+  await page.locator('.mobile-nav:visible, .sidebar:visible').getByRole('button', { name: 'Training', exact: true }).click();
+}
 
 async function completeProfile(page: Page, name = 'Alex') {
   await page.getByRole('textbox', { name: 'Your name', exact: true }).fill(name);
@@ -16,7 +24,7 @@ async function choosePlan(page: Page) {
 async function backup(page: Page) {
   await page.getByRole('button', { name: 'Backup and transfer data' }).click();
   const pending = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Export all data' }).click();
+  await page.getByRole('dialog', { name: 'Backup and transfer', exact: true }).getByRole('button', { name: 'Export all data' }).click();
   const download = await pending;
   const text = await fs.readFile((await download.path())!, 'utf8');
   await page.getByRole('button', { name: 'Close Backup and transfer' }).click();
@@ -42,6 +50,7 @@ test('guided setup, preview before starting, completed exercise insights and dir
   await expect(page.locator('.program-option.selected')).toContainText('Full body · 3 days');
   await page.getByRole('button', { name: 'Use this split & start' }).click();
   // Choose Monday so the assertions do not depend on the host's current weekday.
+  await training(page);
   await page.getByRole('button', { name: /MON.*Full body A/ }).click();
   await page.getByRole('button', { name: 'Preview Back squat', exact: true }).click();
   const details = page.getByRole('dialog', { name: 'Back squat', exact: true });
@@ -49,12 +58,12 @@ test('guided setup, preview before starting, completed exercise insights and dir
   await expect(details.locator('img')).toHaveCount(2);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('form.v1')!).draft)).toBeNull();
   await noOverflow(page); await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'View all exercises', exact: true }).click();
   await page.getByRole('button', { name: 'Start Workout', exact: true }).click();
   const logger = page.getByRole('dialog', { name: 'Full body A day' });
+  await logger.getByRole('button', { name: /^All exercises/ }).click();
   await expect(logger.getByRole('heading', { name: 'Your complete session' })).toBeVisible();
   await logger.locator('.exercise-row-main').filter({ hasText: /^Back squat3 sets/ }).click();
-  await logger.getByRole('spinbutton', { name: 'Back squat set 1 weight in kilograms' }).fill('20');
+  await logger.getByRole('spinbutton', { name: 'Back squat set 1 weight in kg' }).fill('20');
   await logger.getByRole('spinbutton', { name: 'Back squat set 1 reps' }).fill('8');
   await logger.getByRole('button', { name: 'Mark Back squat set 1 complete' }).click();
   await logger.getByRole('button', { name: 'Finish & save workout' }).click();
@@ -65,7 +74,7 @@ test('guided setup, preview before starting, completed exercise insights and dir
   await page.locator('.mobile-nav:visible, .sidebar:visible').getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('textbox', { name: 'Search exercises' }).fill('Back squat');
   await page.getByRole('button', { name: 'View Back squat', exact: true }).click();
-  await expect(page.locator('.insight-grid')).toContainText('160');
+  await expect(page.locator('.detail-section:not(.pr-highlight-box) .insight-grid')).toContainText('160');
   await expect(page.locator('.history-table')).toContainText('20 kg');
   await noOverflow(page);
   expect(errors).toEqual([]);
@@ -84,11 +93,12 @@ test('custom gallery split and unfinished workout transfer intact to another dev
   await page.getByRole('button', { name: 'Move Dumbbell bench press up' }).click();
   await noOverflow(page);
   await page.getByRole('button', { name: 'Save & use this split' }).click();
+  await training(page);
   await expect(page.locator('.active-program')).toContainText('Travel strength');
   await page.getByRole('button', { name: 'Start Workout', exact: true }).click();
   const logger = page.getByRole('dialog', { name: 'My A day' });
   await logger.getByRole('button', { name: 'Go to Goblet squat', exact: true }).click();
-  await logger.getByRole('spinbutton', { name: 'Goblet squat set 1 weight in kilograms' }).fill('18');
+  await logger.getByRole('spinbutton', { name: 'Goblet squat set 1 weight in kg' }).fill('18');
   await logger.getByRole('spinbutton', { name: 'Goblet squat set 1 reps' }).fill('12');
   await logger.getByRole('button', { name: 'Mark Goblet squat set 1 complete' }).click();
   await logger.getByRole('button', { name: 'Close and save draft' }).click();
@@ -101,24 +111,25 @@ test('custom gallery split and unfinished workout transfer intact to another dev
   await expect(phone.getByText('Review your backup')).toBeVisible();
   await phone.getByRole('button', { name: 'Restore this backup' }).click();
   await expect(phone.getByRole('heading', { name: 'Build your better.' })).toBeVisible();
-  expect(await phone.evaluate(() => JSON.parse(localStorage.getItem('form.v1')!))).toEqual(expected);
+  expect(await saved(phone)).toEqual(expected);
+  await training(phone);
   await phone.getByRole('button', { name: 'Resume saved workout' }).click();
-  await expect(phone.getByRole('spinbutton', { name: 'Goblet squat set 1 weight in kilograms' })).toHaveValue('18');
+  await expect(phone.getByRole('spinbutton', { name: 'Goblet squat set 1 weight in kg' })).toHaveValue('18');
   await expect(phone.getByRole('button', { name: 'Mark Goblet squat set 1 complete' })).toHaveAttribute('aria-pressed', 'true');
   await noOverflow(phone); await other.close();
   // Switching plans leaves the unfinished custom workout untouched.
   await page.getByRole('button', { name: 'Change training split', exact: true }).click();
   await page.getByRole('button', { name: 'Upper / Lower · 4 days', exact: false }).click();
   await page.getByRole('button', { name: 'Use this split', exact: true }).click();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('form.v1')!).draft)).toEqual(expected.draft);
-  await page.reload(); await expect(page.locator('.active-program')).toContainText('Upper / Lower · 4 days');
+  expect((await saved(page))!.draft).toEqual(expected.draft);
+  await page.reload(); await training(page); await expect(page.locator('.active-program')).toContainText('Upper / Lower · 4 days');
 });
 
 test('unreadable saved records stay protected and invalid imports do not replace them', async ({ page }) => {
   await page.addInitScript(() => { if (!localStorage.getItem('form.v1')) localStorage.setItem('form.v1', '{broken'); });
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Your records are protected.' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start Workout', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Start today’s workout', exact: true })).toBeDisabled();
   const section = page.locator('.recovery-panel');
   await section.getByLabel('Choose FORM backup').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"version":1}') });
   await expect(section.getByRole('alert')).toContainText('invalid or unsupported');
@@ -139,7 +150,7 @@ test('changes in another tab block stale writes', async ({ page, context }) => {
   await other.getByRole('spinbutton', { name: 'Daily steps' }).fill('4321');
   await other.getByRole('button', { name: 'Save steps' }).click();
   await expect(page.getByRole('heading', { name: 'Your records are protected.' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Start Workout', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Start today’s workout', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Reload saved data' }).click();
   await expect(page.getByRole('heading', { name: 'Your records are protected.' })).toHaveCount(0);
   await expect(page.locator('.step-ring strong')).toHaveText('4,321');
@@ -163,21 +174,31 @@ test('installed shell and exercise photos reopen offline', async ({ page, contex
   await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
   await context.setOffline(true); await page.reload();
   await expect(page.getByRole('heading', { name: 'Build your better.' })).toBeInViewport();
+  await training(page);
   await page.getByRole('button', { name: /MON.*Full body A/ }).click();
   await page.getByRole('button', { name: 'Preview Back squat', exact: true }).click();
   await expect.poll(() => page.getByRole('dialog', { name: 'Back squat', exact: true }).locator('img').evaluateAll(images => images.every(image => (image as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await page.keyboard.press('Escape');
+  // Settings were never opened online: their lazy chunk must be precached too.
+  await page.getByRole('button', { name: 'Preferences and settings' }).click();
+  await expect(page.getByRole('dialog', { name: 'Preferences & settings', exact: true })).toBeVisible();
   await context.setOffline(false);
 });
 
 test('storage failure keeps completed work exportable and does not claim it was saved', async ({ page }) => {
   await choosePlan(page);
+  await training(page);
   await page.getByRole('button', { name: /MON.*Full body A/ }).click();
   await page.getByRole('button', { name: 'Start Workout', exact: true }).click();
   await page.getByRole('button', { name: 'Go to Back squat', exact: true }).click();
   const original = await page.evaluate(() => localStorage.getItem('form.v1'));
   await page.evaluate(() => { const originalSet = Storage.prototype.setItem; Storage.prototype.setItem = function(key, value) { if (key === 'form.v1') throw new DOMException('Full', 'QuotaExceededError'); return originalSet.call(this, key, value); }; });
-  await page.getByRole('spinbutton', { name: 'Back squat set 1 weight in kilograms' }).fill('25');
+  await page.getByRole('spinbutton', { name: 'Back squat set 1 weight in kg' }).fill('25');
   await page.getByRole('button', { name: 'Mark Back squat set 1 complete' }).click();
+  await expect.poll(async () => {
+    const set = (await saved(page)).draft!.exercises[0].sets[0];
+    return { weight: set.weight, done: set.done };
+  }).toEqual({ weight: 25, done: true });
   await page.getByRole('button', { name: 'Finish & save workout' }).click();
   await page.getByRole('button', { name: 'Save 1 set' }).click();
   await expect(page.locator('.error[role="alert"]')).toContainText('in memory');
@@ -186,6 +207,9 @@ test('storage failure keeps completed work exportable and does not claim it was 
   expect(exported.data.sessions).toHaveLength(1);
   expect(exported.data.sessions[0].exercises[0].sets[0].weight).toBe(25);
   expect(await page.evaluate(() => localStorage.getItem('form.v1'))).toBe(original);
+  await page.reload();
+  await expect(page.getByRole('region', { name: 'Unfinished workout in progress' })).toContainText('1/15 sets completed');
+  expect((await saved(page)).sessions).toHaveLength(0);
 });
 
 test('the dashboard rolls over to the next local day without a reload', async ({ page }) => {
@@ -250,6 +274,7 @@ test('home gallery filters, new exercise logging and pausable workout quotes', a
   await page.getByRole('button', { name: /^Bodyweight basics · 3 days/ }).click();
   await page.getByRole('button', { name: 'Use this split', exact: true }).click();
   await page.locator('.mobile-nav:visible, .sidebar:visible').getByRole('button', { name: 'Overview', exact: true }).click();
+  await training(page);
   await page.getByRole('button', { name: /MON.*Bodyweight A/ }).click();
   await page.getByRole('button', { name: 'Start Workout', exact: true }).click();
   await expect(page.locator('.workout-encouragement')).toBeVisible();
@@ -274,5 +299,5 @@ test('home gallery filters, new exercise logging and pausable workout quotes', a
   await page.waitForTimeout(17000);
   await expect(page.locator('.encouragement-text')).toHaveText(reducedText!);
   await page.getByRole('button', { name: 'Close and save draft' }).click();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('form.v1')!).draft.exercises.find((e: { name: string }) => e.name === 'Incline push-up').sets[0].done)).toBe(true);
+  await expect.poll(async () => (await saved(page))!.draft!.exercises.find(e => e.name === 'Incline push-up')!.sets[0].done).toBe(true);
 });

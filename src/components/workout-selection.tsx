@@ -6,7 +6,7 @@ import { warmupsFor, type Draft } from '@/lib/training';
 import { homeExerciseNames } from '@/lib/exercise-names';
 import { alternativesFor } from '@/lib/workout-selection';
 import type { ProgramDay } from '@/lib/programs';
-import { ExercisePhotos } from './workout-session';
+import { ExercisePhotos } from './exercise-media';
 
 export default function WorkoutSelection({ name, initialExercises, days, activeDay, ready, draft, onDayChange, onProceed, onResume, onView }: {
   name: string; initialExercises: string[]; days: (ProgramDay | null)[]; activeDay: number; ready: boolean; draft: Draft | null; onDayChange: (index: number) => void; onView: (name: string) => void;

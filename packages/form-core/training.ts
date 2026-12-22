@@ -1,7 +1,9 @@
 import { isHealthSnapshot, validDay, type HealthSnapshot } from './health-import.ts';
 import { isPreferences, type Preferences } from './programs.ts';
 import { isProfile, type Profile } from './profile.ts';
+import { isCustomExercise } from './validation.ts';
 import { isAppSettings, type AppSettings } from './units.ts';
+import { exerciseVolume, isTimedExercise, isTimedExerciseName, latestExercise, setSeconds } from './exercise-metrics.ts';
 
 export type SetTag = 'normal' | 'drop' | 'failure';
 export type SetLog = { reps: number; weight: number; done: boolean; tag?: SetTag; durationSec?: number };
@@ -137,10 +139,22 @@ export function dateKey(d = new Date()): string {
 }
 
 export function volume(session: { exercises: ExerciseLog[] }): number {
-  return session.exercises.reduce(
-    (sum, e) => sum + e.sets.reduce((s, set) => s + (set.done ? set.reps * set.weight : 0), 0),
-    0
-  );
+  return session.exercises.reduce((sum, exercise) => sum + exerciseVolume(exercise), 0);
+}
+
+export function createExerciseLog(name: string, sessions: Session[]): ExerciseLog {
+  const previous = latestExercise(name, sessions);
+  const timed = previous ? isTimedExercise(previous) : isTimedExerciseName(name);
+  const previousSets = previous?.sets.filter(set => set.done);
+  return {
+    name,
+    ...(timed ? { kind: 'timed' as const } : previous?.kind ? { kind: previous.kind } : {}),
+    sets: Array.from({ length: 3 }, (_, index) => {
+      const set = previousSets?.[index];
+      const amount = set ? (timed ? setSeconds(set) : set.reps) : timed ? 30 : 10;
+      return { weight: set?.weight ?? 0, reps: amount, ...(timed ? { durationSec: amount } : {}), done: false };
+    }),
+  };
 }
 
 export function createDraft(name: string, sessions: Session[], date = new Date()): Draft {
@@ -149,22 +163,9 @@ export function createDraft(name: string, sessions: Session[], date = new Date()
     name,
     rotation: rotationForDate(date),
     activeIndex: 0,
-    startedAt: new Date().toISOString(),
+    startedAt: date.toISOString(),
     warmups: warmupsFor(name, exercises[0]),
-    exercises: exercises.map(exerciseName => {
-      const previous = [...sessions]
-        .reverse()
-        .flatMap(s => s.exercises)
-        .find(e => e.name === exerciseName);
-      return {
-        name: exerciseName,
-        sets: Array.from({ length: 3 }, (_, i) => ({
-          reps: previous?.sets[i]?.reps ?? 10,
-          weight: previous?.sets[i]?.weight ?? 0,
-          done: false,
-        })),
-      };
-    }),
+    exercises: exercises.map(exerciseName => createExerciseLog(exerciseName, sessions)),
   };
 }
 
@@ -174,7 +175,7 @@ export function upsertBodyWeight(log: BodyWeightEntry[] | undefined, date: strin
 }
 
 export function isStore(value: unknown): value is Store {
-  if (!value || typeof value !== 'object') return false;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Store;
   if (v.profile !== undefined && !isProfile(v.profile)) return false;
   if (v.health !== undefined && !isHealthSnapshot(v.health)) return false;
@@ -185,23 +186,8 @@ export function isStore(value: unknown): value is Store {
     v.customExercises !== undefined &&
     (!Array.isArray(v.customExercises) ||
       v.customExercises.length > 100 ||
-      !v.customExercises.every(
-        c =>
-          !!c &&
-          typeof c === 'object' &&
-          typeof c.name === 'string' &&
-          !!c.name.trim() &&
-          c.name.length <= 80 &&
-          Array.isArray(c.muscles) &&
-          c.muscles.length > 0 &&
-          c.muscles.length <= 5 &&
-          c.muscles.every(m => typeof m === 'string' && !!m.trim() && m.length <= 40) &&
-          typeof c.equipment === 'string' &&
-          !!c.equipment.trim() &&
-          c.equipment.length <= 50 &&
-          (c.instructions === undefined ||
-            (Array.isArray(c.instructions) && c.instructions.every(t => typeof t === 'string' && t.length <= 500)))
-      ))
+      !v.customExercises.every(isCustomExercise) ||
+      new Set(v.customExercises.map(c => c.name.toLocaleLowerCase())).size !== v.customExercises.length)
   ) {
     return false;
   }
@@ -212,6 +198,7 @@ export function isStore(value: unknown): value is Store {
   if (
     v.bodyWeightLog !== undefined &&
     (!Array.isArray(v.bodyWeightLog) ||
+      new Set(v.bodyWeightLog.map(e => e?.date)).size !== v.bodyWeightLog.length ||
       !v.bodyWeightLog.every(
         e =>
           !!e &&
@@ -260,10 +247,10 @@ export function isStore(value: unknown): value is Store {
         e.sets.every(
           s =>
             !!s &&
-            Number.isInteger(s.reps) &&
-            s.reps >= 0 &&
+            Number.isSafeInteger(s.reps) &&
+            s.reps >= 0 && s.reps <= 1000000 &&
             Number.isFinite(s.weight) &&
-            s.weight >= 0 &&
+            s.weight >= 0 && s.weight <= 1000000 &&
             typeof s.done === 'boolean' &&
             tagValid(s.tag) &&
             durationValid(s.durationSec)
@@ -289,6 +276,7 @@ export function isStore(value: unknown): value is Store {
   if (
     v.draft &&
     (!extrasValid(v.draft) ||
+      (v.draft.startedAt !== undefined && (typeof v.draft.startedAt !== 'string' || !Number.isFinite(Date.parse(v.draft.startedAt)))) ||
       (v.draft.activeIndex !== undefined &&
         (!Number.isInteger(v.draft.activeIndex) ||
           v.draft.activeIndex < 0 ||

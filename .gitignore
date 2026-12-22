@@ -14,3 +14,5 @@ iphone/dist/
 iphone/build/
 output/
 
+
+/public/app-assets.json

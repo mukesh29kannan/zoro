@@ -49,15 +49,14 @@ export default function RestTimerBar({
     if (triggerKey !== lastTriggerRef.current) {
       lastTriggerRef.current = triggerKey;
       if (autoStart) {
-        startTimer(defaultSeconds);
+        startTimer(duration);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerKey, autoStart, defaultSeconds]);
+  }, [triggerKey, autoStart, duration]);
 
   useEffect(() => {
     if (!running || endAtRef.current === null) return;
-    const id = window.setInterval(() => {
+    const sync = () => {
       if (endAtRef.current === null) return;
       const left = Math.max(0, Math.ceil((endAtRef.current - Date.now()) / 1000));
       setRemaining(left);
@@ -68,8 +67,11 @@ export default function RestTimerBar({
         if (!muted) playGymChime();
         notifyRestComplete(exerciseName);
       }
-    }, 250);
-    return () => window.clearInterval(id);
+    };
+    sync();
+    const id = window.setInterval(sync, 250);
+    document.addEventListener('visibilitychange', sync);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', sync); };
   }, [running, muted, exerciseName]);
 
   useEffect(() => {

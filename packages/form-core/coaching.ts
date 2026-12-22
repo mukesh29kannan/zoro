@@ -1,3 +1,5 @@
+import { isTimedExercise, latestExercise } from './exercise-metrics.ts';
+export { isTimedExerciseName } from './exercise-metrics.ts';
 import { detectSessionPRs } from './records.ts';
 import type { ProgressionCycle } from './programs.ts';
 import { dateKey, volume, type Session } from './training.ts';
@@ -42,7 +44,7 @@ export function normalizeMuscleRegion(raw: string): MuscleRegion | null {
   if (m.includes('bicep')) return 'biceps';
   if (m.includes('tricep')) return 'triceps';
   if (m.includes('forearm')) return 'forearms';
-  if (m.includes('ab') || m.includes('core') || m.includes('oblique')) return 'abs';
+  if (/\b(abs?|abdominals?)\b/.test(m) || m.includes('core') || m.includes('oblique')) return 'abs';
   if (m.includes('quad') || m.includes('adductor') || m.includes('abductor')) return 'quads';
   if (m.includes('hamstring')) return 'hamstrings';
   if (m.includes('glute')) return 'glutes';
@@ -81,10 +83,8 @@ export function computeMuscleHeatmap(
     for (const ex of s.exercises) {
       const doneSets = ex.sets.filter(st => st.done).length;
       if (doneSets === 0) continue;
-      const rawMuscles = muscleLookup[ex.name] ?? [];
-      for (const raw of rawMuscles) {
-        const region = normalizeMuscleRegion(raw);
-        if (!region) continue;
+      const regions = new Set((muscleLookup[ex.name] ?? []).map(normalizeMuscleRegion).filter((region): region is MuscleRegion => region !== null));
+      for (const region of regions) {
         map[region].sets += doneSets;
         if (!map[region].exercises.includes(ex.name)) {
           map[region].exercises.push(ex.name);
@@ -116,11 +116,8 @@ export function suggestProgressiveOverload(
   sessions: Session[],
   equipment = ''
 ): OverloadSuggestion | null {
-  const lastExercise = [...sessions]
-    .reverse()
-    .flatMap(s => s.exercises)
-    .find(e => e.name === exerciseName);
-  if (!lastExercise) return null;
+  const lastExercise = latestExercise(exerciseName, sessions);
+  if (!lastExercise || isTimedExercise(lastExercise)) return null;
 
   const doneSets = lastExercise.sets.filter(s => s.done && s.reps > 0);
   if (doneSets.length < 2) return null;
@@ -240,6 +237,7 @@ export function computeTieredAchievements(
   // Best workouts in any single Monday-aligned week
   const sessionsPerWeek: Record<string, number> = {};
   for (const s of sessions) {
+    if (s.date > dateKey(now)) continue;
     const [y, m, d] = s.date.split('-').map(Number);
     const dt = new Date(y, m - 1, d);
     const mon = new Date(y, m - 1, d - ((dt.getDay() + 6) % 7));
@@ -354,6 +352,7 @@ export function computeWeeklyConsistencyStreak(
   const target = Math.max(1, plannedDaysPerWeek);
   const countsByMonday: Record<string, number> = {};
   for (const s of sessions) {
+    if (s.date > dateKey(now)) continue;
     const [y, m, d] = s.date.split('-').map(Number);
     const dt = new Date(y, m - 1, d);
     const mon = new Date(y, m - 1, d - ((dt.getDay() + 6) % 7));
@@ -461,10 +460,4 @@ export function getCycleStatus(cycle: ProgressionCycle | undefined, now = new Da
     isDeload: false,
     guidance: 'Build phase: focus on steady form and small weekly weight or rep bumps.',
   };
-}
-
-export function isTimedExerciseName(name: string): boolean {
-  return /\b(plank|hold|hang|wall sit|carry|superman|mountain climber|air bike|bicycle|isometric|stretch)\b/i.test(
-    name
-  );
 }

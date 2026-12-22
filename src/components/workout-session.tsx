@@ -29,10 +29,12 @@ import {
 } from 'lucide-react';
 import { isTimedExerciseName, suggestProgressiveOverload } from '@/lib/coaching';
 import { homeExerciseNames } from '@/lib/exercise-names';
-import catalogData from '@/lib/exercise-catalog.json';
+import { exerciseCatalog, ExercisePhotos, type Guide } from './exercise-media';
+import dynamic from 'next/dynamic';
 import { estimated1RM, exerciseRecords } from '@/lib/records';
 import {
   volume,
+  createExerciseLog,
   warmupsFor,
   type CustomExercise,
   type Draft,
@@ -48,57 +50,18 @@ import {
   kgToDisplay,
   type AppSettings,
 } from '@/lib/units';
+import { isTimedExercise, latestExercise, setSeconds, formatDuration } from '../../packages/form-core/exercise-metrics';
+import { useStopwatch } from './use-stopwatch';
 import { alternativesFor } from '@/lib/workout-selection';
 import { ExerciseGallery } from './exercise-library';
-import PlateCalculatorModal from './plate-calculator-modal';
+const PlateCalculatorModal = dynamic(() => import('./plate-calculator-modal'));
 import RestTimerBar from './rest-timer-bar';
 import Sheet from './sheet';
 import WorkoutEncouragement from './workout-encouragement';
 
-export type Guide = {
-  id: string;
-  muscles: string[];
-  equipment: string;
-  environments?: string[];
-  instructions: string[];
-  images: string[];
-};
-export const exerciseCatalog: Record<string, Guide> = catalogData;
-
 const tagCycle: (SetTag | undefined)[] = [undefined, 'drop', 'failure'];
-
-export function ExercisePhotos({ name, compact = false }: { name: string; compact?: boolean }) {
-  const guide = exerciseCatalog[name];
-  if (!guide || guide.images.length === 0) {
-    return (
-      <div className="photo-unavailable">
-        Technique photos are not available for this saved exercise.
-      </div>
-    );
-  }
-  return (
-    <div className={compact ? 'exercise-thumbnail' : 'exercise-photos'}>
-      {(compact ? guide.images.slice(0, 1) : guide.images).map((src, i) => (
-        <figure key={src}>
-          {/* Local, licensed photography: preserve the full frame so limbs and equipment stay visible. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={src}
-            alt={`${name} demonstration, position ${i + 1}`}
-            width="850"
-            height="567"
-            loading="lazy"
-          />
-          {!compact && (
-            <figcaption>
-              <span>0{i + 1}</span> {i === 0 ? 'Set up' : 'Movement position'}
-            </figcaption>
-          )}
-        </figure>
-      ))}
-    </div>
-  );
-}
+export { exerciseCatalog, ExercisePhotos } from './exercise-media';
+export type { Guide } from './exercise-media';
 
 export default function WorkoutSession({
   draft: savedDraft,
@@ -145,20 +108,13 @@ export default function WorkoutSession({
   const [plateWeightKg, setPlateWeightKg] = useState<number | null>(null);
   const [pickerMode, setPickerMode] = useState<'swap' | 'add' | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [holdRunning, setHoldRunning] = useState(false);
-  const [holdSec, setHoldSec] = useState(0);
+  const hold = useStopwatch();
+  const holdRunning = hold.running;
+  const holdSec = hold.seconds;
+  const [pendingSwap, setPendingSwap] = useState<string | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!holdRunning) return;
-    const id = window.setInterval(() => setHoldSec(s => s + 1), 1000);
-    return () => window.clearInterval(id);
-  }, [holdRunning]);
-
-  useEffect(() => {
-    setHoldRunning(false);
-    setHoldSec(0);
-  }, [active]);
+  useEffect(() => { hold.reset(); }, [active, hold.reset]);
 
   useEffect(() => {
     const startMs = draft.startedAt ? Date.parse(draft.startedAt) : Date.now();
@@ -193,10 +149,7 @@ export default function WorkoutSession({
         }
       : undefined);
 
-  const previous = [...sessions]
-    .reverse()
-    .flatMap(s => s.exercises)
-    .find(e => e.name === exercise?.name);
+  const previous = exercise ? latestExercise(exercise.name, sessions) : undefined;
   const exRecord = useMemo(
     () => (exercise ? exerciseRecords(exercise.name, sessions) : null),
     [exercise, sessions]
@@ -235,7 +188,7 @@ export default function WorkoutSession({
     const next = structuredClone(draft);
     const sets = next.exercises[exerciseIndex].sets;
     const last = sets[sets.length - 1] ?? { weight: 0, reps: 10, done: false };
-    sets.push({ weight: last.weight, reps: last.reps, done: false });
+    sets.push({ ...last, tag: undefined, done: false });
     onChange(next);
   }
 
@@ -289,21 +242,23 @@ export default function WorkoutSession({
       if (!next.exercises[exerciseIndex].sets[i].done) {
         next.exercises[exerciseIndex].sets[i].weight = first.weight;
         next.exercises[exerciseIndex].sets[i].reps = first.reps;
+        if (isTimedMode) next.exercises[exerciseIndex].sets[i].durationSec = first.durationSec ?? first.reps;
       }
     }
     onChange(next);
   }
 
-  const isTimedMode = exercise
-    ? exercise.kind
-      ? exercise.kind === 'timed'
-      : isTimedExerciseName(exercise.name)
-    : false;
+  const isTimedMode = !!exercise && (isTimedExercise(exercise) ||
+    (exercise.kind === undefined && isTimedExerciseName(exercise.name)));
 
   function toggleExerciseKind() {
-    if (!exercise) return;
+    if (!exercise || exercise.sets.some(set => set.done)) return;
     const next = structuredClone(draft);
     next.exercises[exerciseIndex].kind = isTimedMode ? 'reps' : 'timed';
+    for (const set of next.exercises[exerciseIndex].sets) {
+      if (isTimedMode) delete set.durationSec;
+      else { set.durationSec = set.reps || 30; set.reps = set.durationSec; }
+    }
     onChange(next);
   }
 
@@ -313,10 +268,10 @@ export default function WorkoutSession({
     const cur = next.exercises[exerciseIndex];
     if (cur.supersetGroup) {
       const grp = cur.supersetGroup;
-      cur.supersetGroup = undefined;
-      const partner = next.exercises[exerciseIndex + 1];
-      if (partner?.supersetGroup === grp) partner.supersetGroup = undefined;
+      for (const item of next.exercises) if (item.supersetGroup === grp) item.supersetGroup = undefined;
     } else if (exerciseIndex + 1 < next.exercises.length) {
+      const oldGroup = next.exercises[exerciseIndex + 1].supersetGroup;
+      if (oldGroup) for (const item of next.exercises) if (item.supersetGroup === oldGroup) item.supersetGroup = undefined;
       const used = new Set(next.exercises.map(e => e.supersetGroup).filter(Boolean));
       const letter = ['A', 'B', 'C', 'D', 'E', 'F'].find(l => !used.has(l)) ?? 'S';
       cur.supersetGroup = letter;
@@ -326,52 +281,35 @@ export default function WorkoutSession({
   }
 
   function logHoldToNextSet() {
-    if (!exercise || holdSec < 1) return;
+    if (!exercise) return;
+    const seconds = hold.secondsNow();
+    const target = exercise.sets.findIndex(set => !set.done);
+    if (seconds < 1 || target < 0) return;
     const next = structuredClone(draft);
-    const targetIdx = next.exercises[exerciseIndex].sets.findIndex(s => !s.done);
-    const idx = targetIdx >= 0 ? targetIdx : next.exercises[exerciseIndex].sets.length - 1;
     next.exercises[exerciseIndex].kind = 'timed';
-    next.exercises[exerciseIndex].sets[idx].reps = holdSec;
-    next.exercises[exerciseIndex].sets[idx].durationSec = holdSec;
-    next.exercises[exerciseIndex].sets[idx].done = true;
-    onChange(next);
-    setHoldRunning(false);
-    setHoldSec(0);
-    setRestTrigger(n => n + 1);
+    Object.assign(next.exercises[exerciseIndex].sets[target], { reps: seconds, durationSec: seconds, done: true });
+    onChange(next); hold.reset(); setRestTrigger(n => n + 1);
   }
 
-  function buildSetsForExercise(exName: string): SetLog[] {
-    const prev = [...sessions]
-      .reverse()
-      .flatMap(s => s.exercises)
-      .find(e => e.name === exName);
-    return Array.from({ length: 3 }, (_, i) => ({
-      weight: prev?.sets[i]?.weight ?? prev?.sets[0]?.weight ?? 0,
-      reps: prev?.sets[i]?.reps ?? 10,
-      done: false,
-    }));
-  }
-
-  function handlePickMidSession(chosenName: string) {
+  function handlePickMidSession(chosenName: string, confirmed = false) {
     if (!pickerMode) return;
     if (draft.exercises.some(e => e.name === chosenName)) {
       setPickerMode(null);
       return;
     }
+    if (pickerMode === 'swap' && exercise?.sets.some(set => set.done) && !confirmed) { setPendingSwap(chosenName); return; }
+    setPendingSwap(null);
     const next = structuredClone(draft);
     if (pickerMode === 'swap' && exercise && exerciseIndex >= 0) {
       next.exercises[exerciseIndex] = {
-        name: chosenName,
-        sets: buildSetsForExercise(chosenName),
+        ...createExerciseLog(chosenName, sessions),
+        supersetGroup: exercise.supersetGroup,
       };
       onChange(next);
       setPickerMode(null);
       setOverloadApplied(false);
     } else if (pickerMode === 'add' && next.exercises.length < 15) {
-      next.exercises.push({
-        name: chosenName,
-        sets: buildSetsForExercise(chosenName),
-      });
+      next.exercises.push(createExerciseLog(chosenName, sessions));
       next.activeIndex = warmups.length + next.exercises.length - 1;
       onChange(next);
       setPickerMode(null);
@@ -406,7 +344,7 @@ export default function WorkoutSession({
   }
 
   const savedCueNote = exercise ? exerciseNotes?.[exercise.name] : undefined;
-  const bestSet1RM = exercise
+  const bestSet1RM = exercise && !isTimedMode
     ? Math.max(0, ...exercise.sets.map(s => estimated1RM(s.weight, s.reps)))
     : 0;
 
@@ -654,6 +592,8 @@ export default function WorkoutSession({
                   type="button"
                   className={`chip-btn small ${isTimedMode ? 'active' : ''}`}
                   onClick={toggleExerciseKind}
+                  disabled={exercise.sets.some(set => set.done)}
+                  title={exercise.sets.some(set => set.done) ? 'Uncheck completed sets before changing tracking mode' : 'Switch between repetitions and seconds'}
                 >
                   <Timer size={12} /> {isTimedMode ? 'Timed (sec)' : 'Reps mode'}
                 </button>
@@ -754,12 +694,12 @@ export default function WorkoutSession({
                   <div className="focused-sets">
                     <p className="previous">
                       {previous
-                        ? `Previous: ${previous.sets.map(s => `${formatWeight(s.weight, unit)} × ${s.reps}`).join(' · ')}`
+                        ? `Previous: ${previous.sets.map(s => `${formatWeight(s.weight, unit)} × ${isTimedExercise(previous) ? formatDuration(setSeconds(s)) : s.reps}`).join(' · ')}`
                         : 'First time with this exercise · Choose your starting load'}
                       {exRecord ? ` · PR ${formatWeight(exRecord.bestWeightKg, unit)}` : ''}
                     </p>
 
-                    {overload && (
+                    {overload && !isTimedMode && (
                       <div className="overload-banner">
                         <div className="overload-info">
                           <span className="overload-kicker">
@@ -790,7 +730,7 @@ export default function WorkoutSession({
                           <button
                             type="button"
                             className="rest-mini-btn"
-                            onClick={() => setHoldRunning(r => !r)}
+                            onClick={hold.toggle}
                           >
                             {holdRunning ? <Pause size={13} /> : <Play size={13} />}
                             {holdRunning ? 'Pause' : 'Start'}
@@ -798,7 +738,7 @@ export default function WorkoutSession({
                           <button
                             type="button"
                             className="overload-apply-btn"
-                            disabled={holdSec < 1}
+                            disabled={holdSec < 1 || exercise.sets.every(set => set.done)}
                             onClick={logHoldToNextSet}
                           >
                             <Check size={13} /> Log {holdSec}s
@@ -821,6 +761,7 @@ export default function WorkoutSession({
                         exerciseName={exercise.name}
                         index={si}
                         set={s}
+                        timed={isTimedMode}
                         prevSet={previous?.sets[si]}
                         unit={unit}
                         canRemove={exercise.sets.length > 1}
@@ -829,10 +770,16 @@ export default function WorkoutSession({
                         onRepsChange={reps => {
                           const next = structuredClone(draft);
                           next.exercises[exerciseIndex].sets[si].reps = reps;
+                          if (isTimedMode) { next.exercises[exerciseIndex].kind = 'timed'; next.exercises[exerciseIndex].sets[si].durationSec = reps; }
                           if (reps === 0) next.exercises[exerciseIndex].sets[si].done = false;
                           onChange(next);
                         }}
-                        onToggleDone={() => updateSet(si, 'done', !s.done)}
+                        onToggleDone={() => {
+                          const next = structuredClone(draft);
+                          if (isTimedMode) { next.exercises[exerciseIndex].kind = 'timed'; next.exercises[exerciseIndex].sets[si].durationSec = setSeconds(s); }
+                          next.exercises[exerciseIndex].sets[si].done = !s.done;
+                          onChange(next); if (!s.done) setRestTrigger(n => n + 1);
+                        }}
                         onRemove={() => removeSet(si)}
                       />
                     ))}
@@ -972,6 +919,7 @@ export default function WorkoutSession({
 
       {plateWeightKg !== null && (
         <PlateCalculatorModal
+          defaultBarWeightKg={settings.barbellWeightKg}
           initialWeightKg={plateWeightKg}
           unit={unit}
           onClose={() => setPlateWeightKg(null)}
@@ -982,7 +930,7 @@ export default function WorkoutSession({
         <Sheet
           title={pickerMode === 'swap' ? `Swap ${exercise?.name ?? 'exercise'}` : 'Add exercise'}
           wide
-          onClose={() => setPickerMode(null)}
+          onClose={() => { setPickerMode(null); setPendingSwap(null); }}
         >
           <div className="premium-stack">
             <div className="eyebrow">
@@ -1014,6 +962,7 @@ export default function WorkoutSession({
                 </div>
               ) : null;
             })()}
+            {pendingSwap && <div className="backup-preview" role="alert"><h3>Replace your logged exercise?</h3><p className="feature-muted">Replacing {exercise?.name} with {pendingSwap} removes its checked sets from this draft.</p><div className="transfer-actions"><button type="button" className="secondary" onClick={() => setPendingSwap(null)}>Keep logged exercise</button><button type="button" className="primary" onClick={() => handlePickMidSession(pendingSwap, true)}>Replace and remove sets</button></div></div>}
             <ExerciseGallery
               customExercises={customExercises}
               selected={draft.exercises.map(e => e.name)}
@@ -1032,6 +981,7 @@ function WebSetRow({
   index,
   set,
   prevSet,
+  timed = false,
   unit,
   canRemove,
   onCycleTag,
@@ -1044,6 +994,7 @@ function WebSetRow({
   index: number;
   set: SetLog;
   prevSet?: SetLog;
+  timed?: boolean;
   unit: 'kg' | 'lbs';
   canRemove: boolean;
   onCycleTag: () => void;
@@ -1053,7 +1004,7 @@ function WebSetRow({
   onRemove: () => void;
 }) {
   const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
-  const [repsText, setRepsText] = useState(String(set.reps));
+  const [repsText, setRepsText] = useState(String(timed ? setSeconds(set) : set.reps));
   const [wFocus, setWFocus] = useState(false);
   const [rFocus, setRFocus] = useState(false);
 
@@ -1062,8 +1013,8 @@ function WebSetRow({
   }, [set.weight, unit, wFocus]);
 
   useEffect(() => {
-    if (!rFocus) setRepsText(String(set.reps));
-  }, [set.reps, rFocus]);
+    if (!rFocus) setRepsText(String(timed ? setSeconds(set) : set.reps));
+  }, [set.reps, set.durationSec, timed, rFocus]);
 
   return (
     <div className="web-set-row-wrap">
@@ -1104,10 +1055,10 @@ function WebSetRow({
         }}
       />
       <input
-        aria-label={`${exerciseName} set ${index + 1} reps`}
+        aria-label={`${exerciseName} set ${index + 1} ${timed ? 'seconds' : 'reps'}`}
         type="number"
         min="0"
-        max="500"
+        max={timed ? 3600 : 500}
         inputMode="numeric"
         value={repsText}
         onFocus={e => {
@@ -1121,12 +1072,12 @@ function WebSetRow({
           if (val.trim() === '') {
             onRepsChange(0);
           } else if (Number.isFinite(parsed)) {
-            onRepsChange(Math.max(0, Math.min(500, Math.floor(parsed))));
+            onRepsChange(Math.max(0, Math.min(timed ? 3600 : 500, Math.floor(parsed))));
           }
         }}
         onBlur={() => {
           setRFocus(false);
-          setRepsText(String(set.reps));
+          setRepsText(String(timed ? setSeconds(set) : set.reps));
         }}
       />
       <button
@@ -1151,7 +1102,7 @@ function WebSetRow({
       </div>
       {prevSet && (
         <span className="web-prev-set-hint">
-          Last: {formatWeight(prevSet.weight, unit)} × {prevSet.reps}
+          Last: {formatWeight(prevSet.weight, unit)} × {timed ? formatDuration(setSeconds(prevSet)) : prevSet.reps}
         </span>
       )}
     </div>

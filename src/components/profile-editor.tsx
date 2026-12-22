@@ -37,6 +37,8 @@ export default function ProfileEditor({
   firstTime = false,
   data,
   onRestore,
+  recoveryData,
+  recoveryRaw,
 }: {
   profile?: Profile;
   defaultWeightUnit?: WeightUnit;
@@ -44,6 +46,8 @@ export default function ProfileEditor({
   firstTime?: boolean;
   data?: Store;
   onRestore?: (data: Store) => boolean;
+  recoveryData?: Store | null;
+  recoveryRaw?: string | null;
 }) {
   const [name, setName] = useState(profile?.name ?? '');
   const [dob, setDob] = useState(profile?.dob ?? '');
@@ -320,7 +324,7 @@ export default function ProfileEditor({
           )}
         </button>
       </form>
-      {firstTime && data && onRestore && <DataTransfer data={data} onRestore={onRestore} />}
+      {firstTime && data && onRestore && <DataTransfer recoveryData={recoveryData} recoveryRaw={recoveryRaw} data={data} onRestore={onRestore} />}
     </motion.div>
   );
 }

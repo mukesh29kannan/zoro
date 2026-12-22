@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 
 export default function OfflineSupport() {
+  const requestedReload = useRef(false);
+  const [updateError, setUpdateError] = useState('');
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
 
   useEffect(() => {
@@ -11,7 +13,7 @@ export default function OfflineSupport() {
     let mounted = true;
 
     const onControllerChange = () => {
-      window.location.reload();
+      if (requestedReload.current) window.location.reload();
     };
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
 
@@ -44,11 +46,15 @@ export default function OfflineSupport() {
 
   return (
     <div className="pwa-update-toast" role="status" aria-live="polite">
-      <span>A new version of FORM is ready.</span>
+      <span>{updateError || 'A new version of FORM is ready.'}</span>
       <button
         type="button"
         className="undo-toast-btn"
-        onClick={() => waitingWorker.postMessage('SKIP_WAITING')}
+        onClick={() => {
+          const event = new Event('form:before-update', { cancelable: true });
+          if (!window.dispatchEvent(event)) { setUpdateError('Export your current work before reloading.'); return; }
+          requestedReload.current = true; waitingWorker.postMessage('SKIP_WAITING');
+        }}
       >
         <RefreshCw size={13} /> Reload
       </button>

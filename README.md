@@ -66,12 +66,13 @@ Open the header **Backup and transfer data** control (also available under Train
 
 Restore replaces the receiving device's current data. Export that data first to retain both copies. It does not merge independent histories. Legacy raw `form.v1` exports are accepted and use the original split. New exports include a FORM format/version envelope. Unsupported or malformed backups are rejected without changing current records. Apple Health summary JSON and FORM backups are different file formats and have separate import controls.
 
-A successful restore retains the previous local file in `form.recovery` before replacement. If storage is full, restore fails without replacing current records. Unreadable stored data is protected from ordinary writes and can be downloaded as its original JSON text. There is no automatic cloud backup or synchronization; repeat export/import to transfer later changes.
+A successful restore retains the previous complete archive, including its latest unfinished workout, in `form.recovery`. Use **Review previous saved data** in Backup and transfer to inspect and restore it. Unreadable recovery sources can be downloaded instead. If storage is full, restore fails without replacing current records. Unreadable stored data is protected from ordinary writes and can be downloaded as its original JSON text. There is no automatic cloud backup or synchronization; repeat export/import to transfer later changes.
 
 ## Persistence and resilience
 
 - Data is validated on hydration and restore, including dates, finite nonnegative values, session identifiers, draft position and custom plan structure.
-- Draft input writes are batched over 400 ms. Completing sessions and other deliberate saves flush immediately. Page hiding/unloading also flushes pending edits.
+- Draft input writes are batched over 350 ms. Completing sessions and other deliberate saves flush immediately. Page hiding/unloading also flushes pending edits.
+- Complete saves use a single archive write as the commit point. Live draft overlays belong to a specific archive revision, so interrupted cleanup cannot resurrect a finished workout or attach an old draft to imported records.
 - Failed writes leave current work in memory and show an export warning. Do not close the browser without exporting if saving fails.
 - Cross-tab changes are detected through storage events and a comparison before writing. Stale tabs pause writes and offer export/reload instead of silently replacing changed records. This is conservative conflict protection, not collaborative multi-tab merging.
 - Calendar displays refresh every 30 seconds and when visibility changes. Completed workouts use the actual local completion date. Weekly totals exclude future-dated records.
@@ -83,7 +84,7 @@ File import supports steps, walking/running distance, active energy and recorded
 
 ## Offline and installation
 
-The manifest and icons support home-screen installation. Production builds register a service worker on HTTPS or localhost. After its initial online installation finishes, it caches the app shell, bundled scripts/styles, icons and exercise photographs for offline reopening. Data stays in localStorage and is never placed in the service-worker cache. The worker is disabled during development. Storage eviction, denied caching and private-browser restrictions can still affect offline availability; export backups for durable transfer.
+The manifest and icons support home-screen installation. Production builds register a service worker on HTTPS or localhost. After its initial online installation finishes, it caches the app shell, bundled scripts/styles (including unopened settings and editor chunks), icons and exercise photographs for offline reopening. Data stays in localStorage and is never placed in the service-worker cache. The worker is disabled during development. Updates apply only on request and flush pending edits before reloading. Initial installation does not interrupt onboarding. The build generates the offline asset manifest automatically. Storage eviction, denied caching and private-browser restrictions can still affect offline availability; export backups for durable transfer.
 
 The interface uses system fonts, with no external font request. Main application and exercise assets are served locally.
 
@@ -99,7 +100,12 @@ The interface uses system fonts, with no external font request. Main application
 | `src/components/workout-session.tsx` | Warm-ups, set logging, technique photos and partial finish |
 | `src/components/data-transfer.tsx` | Backup file review, export and restore |
 | `src/components/use-local-store.ts` | Hydration, protected storage, deferred draft writes and conflicts |
-| `src/lib/training.ts` | Logging model, original routines, dates, validation and volume |
+| `packages/form-core/` | Shared training, plans, records, units, validation and backup rules used by web and native |
+| `src/lib/*.ts` | Web re-exports of the shared core |
+| `packages/form-core/browser-storage.ts` | Revisioned browser persistence, atomic commits and previous-archive recovery |
+| `src/components/session-history.tsx` | Search, date ranges, pagination and session actions |
+| `src/app/error.tsx` | Render recovery and export of the latest in-memory records |
+| `iphone/` | Expo native companion; see its README for setup and device testing |
 | `src/lib/programs.ts` | Presets, custom plan schema, questionnaire rules and exercise insights |
 | `src/components/profile-editor.tsx`, `src/lib/profile.ts` | Profile setup, editing, validation and local age calculation |
 | `src/components/workout-encouragement.tsx` | Pausable, personalized workout quotes with reduced-motion behavior |
@@ -116,6 +122,20 @@ The 100 local guides and 200 photographs come from [Free Exercise DB](https://gi
 
 To regenerate, download the upstream combined dataset to `tmp/exercises.json` and run `node scripts/prepare-exercises.mjs --download`. The script also regenerates the offline image list. Change the service-worker cache version when changing its precached assets in a release.
 
+## Logging and history
+
+Training history supports all sessions, ten at a time, with search across exercises, workout names, dates and notes, plus 7/30/90-day filters. Open a session to inspect its sets, edit or delete it, or share a card. Undo preserves unrelated changes made after the original action.
+
+Timed exercises track seconds separately from repetitions. Their insights show total and best hold time; they do not generate lifting volume, rep-based records or estimated one-rep maximums. The stopwatch and rest timer use elapsed wall time so backgrounding a phone does not pause the clock accidentally. Completed sets require confirmation before an exercise is replaced.
+
+Settings include kilograms/pounds, step goals, rest duration, bar weight and reminders. Stored weights remain kilograms; display conversion does not rewrite history. Body-weight entries support historical dates without replacing the latest measurement in the profile.
+
+The web and native apps share domain rules. Native checks can be run from `iphone/`:
+
+```sh
+node --experimental-strip-types --import ./tests/ts-loader.mjs --test tests/domain.test.mjs
+```
+
 ## Remaining product scope
 
-No automatic device sync, account system, editable historical sessions, lbs conversion, adjustable step goal, rest timer or automated load prescription is implemented. Health workouts remain separate from lifting logs. Weekly planning is a schedule template rather than a medical or individualized coaching assessment.
+No automatic device sync or account system is implemented. Health workouts remain separate from lifting logs. Weekly planning is a schedule template rather than a medical or individualized coaching assessment.

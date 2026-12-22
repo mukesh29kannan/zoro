@@ -4,12 +4,13 @@ import { useMemo, useState } from 'react';
 import { Check, ChevronRight, Plus, Search, Trash2, TrendingUp, Trophy, X } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useReducedMotion } from 'motion/react';
-import { ExercisePhotos, exerciseCatalog, type Guide } from './workout-session';
+import { ExercisePhotos, exerciseCatalog, type Guide } from './exercise-media';
 import { exerciseInsights } from '@/lib/programs';
 import { exerciseRecords } from '@/lib/records';
 import type { CustomExercise, Session } from '@/lib/training';
 import { formatVolume, formatWeight, kgToDisplay, type WeightUnit } from '@/lib/units';
 import Sheet from './sheet';
+import { formatDuration } from '../../packages/form-core/exercise-metrics';
 
 export function buildMergedCatalog(
   customExercises: CustomExercise[] = []
@@ -55,6 +56,7 @@ export function ExerciseDetails({
       insights.history.map(h => ({
         ...h,
         bestDisplay: Number(kgToDisplay(h.best, unit).toFixed(1)),
+        secondsDisplay: h.bestSeconds,
       })),
     [insights.history, unit]
   );
@@ -105,7 +107,7 @@ export function ExerciseDetails({
           )}
         </section>
 
-        {records && (
+        {records && records.bestWeightKg > 0 && (
           <section className="detail-section pr-highlight-box">
             <div className="section-heading">
               <div>
@@ -152,25 +154,24 @@ export function ExerciseDetails({
               <strong>{insights.sessions}</strong>
             </div>
             <div>
-              <span>TOTAL VOLUME</span>
-              <strong>{formatVolume(insights.volume, unit)}</strong>
+              <span>{insights.timed ? 'TOTAL HOLD TIME' : 'TOTAL VOLUME'}</span>
+              <strong>{insights.timed ? formatDuration(insights.seconds) : formatVolume(insights.volume, unit)}</strong>
             </div>
             <div>
-              <span>HEAVIEST SET</span>
-              <strong>{formatWeight(insights.best, unit)}</strong>
+              <span>{insights.timed ? 'LONGEST HOLD' : 'HEAVIEST SET'}</span>
+              <strong>{insights.timed ? formatDuration(insights.bestSeconds) : formatWeight(insights.best, unit)}</strong>
             </div>
             <div>
-              <span>FIRST → LATEST LOAD</span>
+              <span>{insights.timed ? 'COMPLETED SETS' : 'FIRST → LATEST LOAD'}</span>
               <strong>
-                {insights.change === null
+                {insights.timed ? insights.sets : insights.change === null
                   ? '—'
                   : `${insights.change > 0 ? '+' : ''}${kgToDisplay(insights.change, unit).toFixed(1)} ${unit}`}
               </strong>
             </div>
           </div>
           <p className="feature-muted">
-            Volume = external weight × reps. A 0 {unit} bodyweight set counts toward workouts and reps, with no
-            estimated bodyweight volume.
+            {insights.timed ? 'Timed sets are tracked in seconds and contribute no repetition-based lifting volume or estimated one-rep max.' : `Volume = external weight × reps. A 0 ${unit} bodyweight set counts toward workouts and reps, with no estimated bodyweight volume.`}
           </p>
           {chartHistory.length ? (
             <>
@@ -188,9 +189,9 @@ export function ExerciseDetails({
                       contentStyle={{ background: '#242426', border: '1px solid #454545', borderRadius: 12 }}
                     />
                     <Line
-                      name={`Heaviest set (${unit})`}
+                      name={insights.timed ? 'Longest hold (seconds)' : `Heaviest set (${unit})`}
                       type="linear"
-                      dataKey="bestDisplay"
+                      dataKey={insights.timed ? 'secondsDisplay' : 'bestDisplay'}
                       stroke="#c7fa65"
                       strokeWidth={2}
                       dot={{ r: 4 }}
@@ -205,7 +206,7 @@ export function ExerciseDetails({
                   <thead>
                     <tr>
                       <th>Date</th>
-                      <th>Sets / reps</th>
+                      <th>Sets / reps or time</th>
                       <th>Best load</th>
                       <th>Volume</th>
                     </tr>
@@ -215,7 +216,7 @@ export function ExerciseDetails({
                       <tr key={h.id}>
                         <td>{h.date}</td>
                         <td>
-                          {h.sets} / {h.reps}
+                          {h.sets} / {h.timed ? formatDuration(h.seconds) : h.reps}
                         </td>
                         <td>{formatWeight(h.best, unit)}</td>
                         <td>{formatVolume(h.volume, unit)}</td>

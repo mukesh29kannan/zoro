@@ -21,10 +21,13 @@ export function parseBackup(text: string): Store {
   if (!isStore(raw)) {
     throw new Error('The backup contains invalid or unsupported data. Your current records have not been changed.');
   }
+  const clean: Store = { ...raw };
+  delete (clean as Store & Record<string, unknown>)._formRevision;
+  delete (clean as Store & Record<string, unknown>)._formPreviousDraft;
   const hasRecords =
-    raw.sessions.length > 0 ||
-    raw.draft !== null ||
-    raw.health !== undefined ||
-    Object.keys(raw.steps).length > 0;
-  return raw.preferences || !hasRecords ? raw : { ...raw, preferences: { programId: 'hybrid', customPrograms: [] } };
+    clean.sessions.length > 0 ||
+    clean.draft !== null ||
+    clean.health !== undefined ||
+    Object.keys(clean.steps).length > 0;
+  return clean.preferences || !hasRecords ? clean : { ...clean, preferences: { programId: 'hybrid', customPrograms: [] } };
 }

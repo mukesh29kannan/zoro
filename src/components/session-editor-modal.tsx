@@ -5,6 +5,7 @@ import { Check, Plus, Trash2 } from 'lucide-react';
 import { dateKey, type Session, type SetLog, type SetTag } from '@/lib/training';
 import { displayToKg, kgToDisplay, type WeightUnit } from '@/lib/units';
 import Sheet from './sheet';
+import { isTimedExercise, setSeconds } from '../../packages/form-core/exercise-metrics';
 
 type Props = {
   session: Session;
@@ -24,6 +25,7 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
     setDraft(prev => {
       const next = structuredClone(prev);
       next.exercises[exIdx].sets[setIdx][field] = value;
+      if (field === 'reps' && isTimedExercise(next.exercises[exIdx])) next.exercises[exIdx].sets[setIdx].durationSec = value;
       return next;
     });
   }
@@ -43,7 +45,7 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
       const next = structuredClone(prev);
       const sets = next.exercises[exIdx].sets;
       const last = sets[sets.length - 1] ?? { weight: 0, reps: 10, done: true };
-      sets.push({ weight: last.weight, reps: last.reps, done: true });
+      sets.push({ ...last, tag: undefined, done: true });
       return next;
     });
   }
@@ -63,11 +65,18 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
       ...draft,
       note: draft.note?.trim() || undefined,
       exercises: draft.exercises
-        .map(ex => ({
-          ...ex,
-          note: ex.note?.trim() || undefined,
-          sets: ex.sets.filter(s => s.reps > 0).map(s => ({ ...s, done: true })),
-        }))
+        .map(ex => {
+          const timed = isTimedExercise(ex);
+          return {
+            ...ex,
+            note: ex.note?.trim() || undefined,
+            sets: ex.sets
+              .filter(s => (timed ? setSeconds(s) : s.reps) > 0)
+              .map(s => timed
+                ? { ...s, reps: setSeconds(s), durationSec: setSeconds(s), done: true }
+                : { ...s, done: true }),
+          };
+        })
         .filter(ex => ex.sets.length > 0),
     };
     if (cleaned.exercises.length === 0) return;
@@ -86,6 +95,7 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
             <span>Session date</span>
             <input
               type="date"
+              required
               max={dateKey()}
               value={draft.date}
               onChange={e => setDraft(d => ({ ...d, date: e.target.value }))}
@@ -131,6 +141,7 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
                 exerciseName={ex.name}
                 index={setIdx}
                 set={s}
+                timed={isTimedExercise(ex)}
                 unit={unit}
                 canRemove={ex.sets.length > 1}
                 onCycleTag={() => cycleTag(exIdx, setIdx)}
@@ -172,6 +183,7 @@ function WebEditorSetRow({
   exerciseName,
   index,
   set,
+  timed,
   unit,
   canRemove,
   onCycleTag,
@@ -182,6 +194,7 @@ function WebEditorSetRow({
   exerciseName: string;
   index: number;
   set: SetLog;
+  timed: boolean;
   unit: WeightUnit;
   canRemove: boolean;
   onCycleTag: () => void;
@@ -190,7 +203,7 @@ function WebEditorSetRow({
   onRemove: () => void;
 }) {
   const [weightText, setWeightText] = useState(String(kgToDisplay(set.weight, unit)));
-  const [repsText, setRepsText] = useState(String(set.reps));
+  const [repsText, setRepsText] = useState(String(timed ? setSeconds(set) : set.reps));
   const [wFocus, setWFocus] = useState(false);
   const [rFocus, setRFocus] = useState(false);
 
@@ -199,8 +212,8 @@ function WebEditorSetRow({
   }, [set.weight, unit, wFocus]);
 
   useEffect(() => {
-    if (!rFocus) setRepsText(String(set.reps));
-  }, [set.reps, rFocus]);
+    if (!rFocus) setRepsText(String(timed ? setSeconds(set) : set.reps));
+  }, [set.reps, set.durationSec, timed, rFocus]);
 
   return (
     <div className="editor-set-row">
@@ -214,7 +227,7 @@ function WebEditorSetRow({
       </button>
       <input
         type="number"
-        step="0.5"
+        step="any"
         min="0"
         max="2000"
         aria-label={`${exerciseName} set ${index + 1} weight (${unit})`}
@@ -241,8 +254,8 @@ function WebEditorSetRow({
       <input
         type="number"
         min="1"
-        max="500"
-        aria-label={`${exerciseName} set ${index + 1} reps`}
+        max={timed ? 3600 : 500}
+        aria-label={`${exerciseName} set ${index + 1} ${timed ? 'seconds' : 'reps'}`}
         value={repsText}
         onFocus={e => {
           setRFocus(true);
@@ -253,12 +266,12 @@ function WebEditorSetRow({
           setRepsText(val);
           const parsed = Number(val);
           if (Number.isFinite(parsed) && parsed >= 1) {
-            onRepsChange(Math.max(1, Math.min(500, Math.floor(parsed))));
+            onRepsChange(Math.max(1, Math.min(timed ? 3600 : 500, Math.floor(parsed))));
           }
         }}
         onBlur={() => {
           setRFocus(false);
-          setRepsText(String(set.reps));
+          setRepsText(String(timed ? setSeconds(set) : set.reps));
         }}
       />
       <button
