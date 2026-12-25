@@ -1,5 +1,7 @@
 'use client';
 
+import DateInput from './date-input';
+
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowRight, Check, UserRound } from 'lucide-react';
@@ -180,8 +182,7 @@ export default function ProfileEditor({
         </div>
         <label className="feature-field">
           Date of birth <span className="field-optional">Optional</span>
-          <input
-            type="date"
+          <DateInput
             autoComplete="bday"
             min="1900-01-01"
             max={dateKey()}

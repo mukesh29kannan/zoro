@@ -1,5 +1,7 @@
 'use client';
 
+import DateInput from './date-input';
+
 import { useState } from 'react';
 import { Plus, Scale, Trash2, X } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -83,8 +85,8 @@ export default function BodyWeightCard({
 
       {adding && (
         <form className="bw-form" onSubmit={submit}>
-          <input
-            type="date"
+          <DateInput
+            aria-label="Body weight date"
             max={dateKey()}
             value={date}
             required

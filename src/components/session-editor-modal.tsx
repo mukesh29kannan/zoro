@@ -1,5 +1,7 @@
 'use client';
 
+import DateInput from './date-input';
+
 import { useEffect, useState } from 'react';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import { dateKey, type Session, type SetLog, type SetTag } from '@/lib/training';
@@ -93,8 +95,7 @@ export default function SessionEditorModal({ session, unit, onSave, onDelete, on
         <div className="editor-meta-grid">
           <label className="premium-field">
             <span>Session date</span>
-            <input
-              type="date"
+            <DateInput
               required
               max={dateKey()}
               value={draft.date}

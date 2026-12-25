@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Check, Plus, Trash2 } from 'lucide-react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import DateTimePicker from '@react-native-community/datetimepicker';
+import { Calendar, Check, Plus, Trash2 } from 'lucide-react-native';
 import { validDay } from '../lib/health-import';
 import { deepClone } from '../lib/id';
 import { triggerHaptic } from '../lib/native-files';
-import type { Session, SetLog, SetTag } from '../lib/training';
+import { dateKey, type Session, type SetLog, type SetTag } from '../lib/training';
 import { displayToKg, kgToDisplay, type WeightUnit } from '../lib/units';
 import SheetModal from './SheetModal';
 import { colors } from '../theme';
@@ -21,8 +22,10 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
   const [draft, setDraft] = useState<Session | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState('');
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
 
   useEffect(() => {
+    setDatePickerOpen(false);
     if (session) {
       setDraft(deepClone(session));
       setConfirmDelete(false);
@@ -78,7 +81,7 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
   function handleSave() {
     if (!draft) return;
     if (!validDay(draft.date)) {
-      setError('Enter a valid date (YYYY-MM-DD).');
+      setError('Choose a valid session date.');
       return;
     }
     if (!draft.name.trim()) {
@@ -117,15 +120,33 @@ export default function SessionEditorModal({ session, unit, onClose, onSave, onD
           </View>
           <View style={[styles.field, { flex: 1 }]}>
             <Text style={styles.label}>Date</Text>
-            <TextInput
-              style={styles.input}
-              value={draft.date}
-              onChangeText={t => setDraft({ ...draft, date: t })}
-              maxLength={10}
-              keyboardType="numbers-and-punctuation"
-            />
+            <Pressable
+              style={[styles.input, styles.dateButton]}
+              accessibilityRole="button"
+              accessibilityLabel={`Session date, ${draft.date}. Choose date`}
+              accessibilityState={{ expanded: datePickerOpen }}
+              onPress={() => setDatePickerOpen(open => !open)}
+            ><Text style={{ color: colors.text }}>{draft.date}</Text><Calendar size={16} color={colors.lime} /></Pressable>
           </View>
         </View>
+
+        {datePickerOpen && <View>
+          <DateTimePicker
+            value={validDay(draft.date) ? new Date(`${draft.date}T12:00:00`) : new Date()}
+            mode="date"
+            display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+            themeVariant="dark"
+            textColor={colors.text}
+            maximumDate={new Date()}
+            onChange={(event, date) => {
+              if (Platform.OS !== 'ios') setDatePickerOpen(false);
+              if (event.type !== 'dismissed' && date) setDraft(current => current ? { ...current, date: dateKey(date) } : current);
+            }}
+          />
+          {Platform.OS === 'ios' && <Pressable accessibilityRole="button" onPress={() => setDatePickerOpen(false)} style={styles.secondaryBtn}>
+            <Text style={styles.secondaryText}>Done</Text>
+          </Pressable>}
+        </View>}
 
         <View style={styles.field}>
           <Text style={styles.label}>Session note</Text>
@@ -343,6 +364,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     color: colors.text,
     fontSize: 14,
+  },
+  dateButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
   exCard: {
     backgroundColor: colors.surfaceAlt,
